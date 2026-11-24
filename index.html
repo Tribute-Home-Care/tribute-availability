@@ -946,7 +946,7 @@
   { const sd = document.getElementById('start_date'); if (sd && !sd.value) sd.value = todayLocal(); }
   function resetLeadForm() {
     const card = document.getElementById('dealCard');
-    amountManual = false; levelManual = false; const _b = basisEl(); if (_b) _b.textContent = '';
+    amountManual = false; levelManual = false; amountOkFor = null; const _b = basisEl(); if (_b) _b.textContent = '';
     { const sd = document.getElementById('start_date'); if (sd) sd.value = todayLocal(); }
     { const ln = document.getElementById('d_level_basis'); if (ln) ln.textContent = ''; }
     card.querySelectorAll('input[type=text],input[type=date],textarea').forEach(el => { el.value = ''; el.style.borderColor = ''; });
@@ -1039,6 +1039,13 @@
     if (doDeal) {
       const missing = validateDeal();
       if (missing.length) { res.innerHTML = '<div class="caveat"><b>Complete these required fields first:</b> ' + missing.join(', ') + '.</div>'; return; }
+      const ap = amountProblem();
+      if (ap) {
+        amountOkFor = ap.raw; const a = document.getElementById('d_amount'); if (a) { a.style.borderColor = '#B91C1C'; a.focus(); }
+        res.innerHTML = '<div class="caveat"><b>Check the weekly amount.</b> ' + esc(ap.text) + ' Fix it, or click the same button again to send it as entered.</div>';
+        return;
+      }
+      { const a = document.getElementById('d_amount'); if (a) a.style.borderColor = ''; }
     }
     res.innerHTML = ''; actionBtns().forEach(b => b.disabled = true);
     let msg = '', dealOk = false;
@@ -1097,7 +1104,7 @@
   function setInputVal(id, v) { if (v == null || v === '') return; const el = document.getElementById(id); if (el) el.value = v; }
 
   function fillFromParse(p) {
-    amountManual = false; levelManual = false;   // fresh lead — let the estimate populate before any manual edit
+    amountManual = false; levelManual = false; amountOkFor = null;   // fresh lead — let the estimate populate before any manual edit
     const a = p.availability || {}, f = p.fields || {};
     setSegVal('coverage', 'coverage', a.coverage, syncCoverage);
     setSegVal('day_length', 'day_length', a.day_length);
@@ -1206,12 +1213,26 @@
     syncLevel();
     const b = basisEl();
     if (amountManual) { if (b) b.textContent = 'Manual amount — kept as entered (won’t be auto-recalculated).'; return; }
+    const { market, hrs, wk, days, est } = currentEstimate(refHint);
+    if (!market || (!hrs && !wk)) { if (b) b.textContent = 'Set market + hours per visit to auto-estimate.'; return; }
+    if (est > 0) {
+      const a = document.getElementById('d_amount'); if (a) a.value = String(est);
+      if (b) b.textContent = wk ? ('Auto-estimated from ' + wk + ' hrs/week. Edit to override — your number is kept.')
+        : ('Auto-estimated from ' + days + ' visit' + (days === 1 ? '' : 's') + '/week. Adjust “Visits per week” if that’s off — or edit the amount, your number is kept.');
+    } else if (b) {
+      b.textContent = 'Couldn’t estimate for this market/hours — enter the amount manually.';
+    }
+  }
+  // The tool's own weekly estimate, without touching the form. Also used by the
+  // amount check at submit (Jen Kulig 2026-11-24: a $33,240 weekly amount went out
+  // on a 24/7 lead whose estimate was $7,476).
+  function currentEstimate(refHint) {
     const market = dval('d_market_region'), hrs = dval('d_hours');
     // 24/7 is a team billed hourly across the whole week (168 hrs) — NOT per-visit × days,
     // which under-counted it. Treat it as 168 weekly hours unless a custom number is set.
     let wk = dval('d_weekly_hours');
     if (!wk && state.coverage === '24/7') wk = '168';
-    if (!market || (!hrs && !wk)) { if (b) b.textContent = 'Set market + hours per visit to auto-estimate.'; return; }
+    if (!market || (!hrs && !wk)) return { market, hrs, wk, days: 0, est: 0 };
     // Visits per week drives the estimate. The explicit field wins; otherwise infer from the
     // availability schedule (weekly = 7, a specific schedule = the number of selected days).
     // This is the fix for 1×/week short-hour leads that used to default to 7 and over-count.
@@ -1220,13 +1241,21 @@
     const hint = (typeof refHint === 'string') ? refHint : '';
     const refTxt = [hint, dval('d_referred_by'), dval('d_company_search'), dval('d_referral_search')].filter(Boolean).join(' ');
     const est = (window.LD && LD.estimateWeekly) ? LD.estimateWeekly(market, hrs, days, wk, refTxt) : 0;
-    if (est > 0) {
-      const a = document.getElementById('d_amount'); if (a) a.value = String(est);
-      if (b) b.textContent = wk ? ('Auto-estimated from ' + wk + ' hrs/week. Edit to override — your number is kept.')
-        : ('Auto-estimated from ' + days + ' visit' + (days === 1 ? '' : 's') + '/week. Adjust “Visits per week” if that’s off — or edit the amount, your number is kept.');
-    } else if (b) {
-      b.textContent = 'Couldn’t estimate for this market/hours — enter the amount manually.';
-    }
+    return { market, hrs, wk, days, est };
+  }
+  // Amount check at submit: over double the estimate, or over
+  // the most any week can bill (168 hrs at the top rate, about $11,000), needs a
+  // second click with the same number. Catches a stray digit before HubSpot alerts go out.
+  var amountOkFor = null;
+  function amountProblem() {
+    const raw = dval('d_amount').replace(/[^0-9.]/g, ''); const amt = parseFloat(raw);
+    if (!(amt > 0) || amountOkFor === raw) return null;
+    const { est } = currentEstimate();
+    const money = n => '$' + Math.round(n).toLocaleString('en-US');
+    if (amt > 12000) return { raw, text: money(amt) + ' a week is more than any schedule can bill (24/7 tops out near $11,000).' + (est > 0 ? ' The estimate for this lead is ' + money(est) + '.' : '') };
+    // Only the high side: a short stay (a few days of 24/7) is rightly under the weekly estimate.
+    if (est > 0 && amt > est * 2) return { raw, text: money(amt) + ' is more than double the estimate of ' + money(est) + ' a week for this market and schedule.' };
+    return null;
   }
 
   function parsePrompt() {
