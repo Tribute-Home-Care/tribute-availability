@@ -662,11 +662,54 @@
     else { el.className = 'hs-off'; el.innerHTML = '⚠ HubSpot — not connected'; el.title = ''; if (btn) btn.textContent = 'Connect HubSpot'; }
     if (typeof refreshConnGate === 'function') refreshConnGate();
   }
+  // Default "Lead taken by" + "Deal owner" to the connected rep, but only where
+  // the field is still empty. hsWhoami() also runs as the connection check at
+  // submit, and it used to reset both fields there, so a deal assigned to
+  // someone else was created under the person submitting.
+  function defaultOwners(ownerId) {
+    ['d_lead_taken_by', 'd_deal_owner'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && !el.value) setOwnerVal(id, ownerId);
+    });
+  }
   async function hsWhoami() {
-    try { const r = await _authFetch(HS_BASE + '/hubspotwhoami?sid=' + encodeURIComponent(hsSid())); const j = await r.json(); setHsStatus(j); if (j && j.connected) { if (j.ownerId) { setOwnerVal('d_lead_taken_by', String(j.ownerId)); setOwnerVal('d_deal_owner', String(j.ownerId)); } loadOwners(j.ownerId, j.user); } return j; }
+    try { const r = await _authFetch(HS_BASE + '/hubspotwhoami?sid=' + encodeURIComponent(hsSid())); const j = await r.json(); setHsStatus(j); if (j && j.connected) { if (j.ownerId) defaultOwners(String(j.ownerId)); loadOwners(j.ownerId, j.user); } return j; }
     catch (e) { setHsStatus({ connected: false }); return { connected: false }; }
   }
   let ownerEmailById = {};
+  // Who the default should be, best evidence first:
+  //   1. the owner id HubSpot gave us when the rep connected
+  //   2. the connected HubSpot user's email, matched against the owner list
+  //   3. the Microsoft account signed in on this page, matched by email
+  //   4. that account's display name, if exactly one owner has it
+  // 3 and 4 cover the case where HubSpot returned no owner id and its login
+  // email is not the email on the owner record, which used to leave both
+  // fields blank. The person filling out the form is the default either way.
+  let hsRep = { ownerId: '', email: '' };
+  function signedInPerson() {
+    try { const a = msalApp && (msalApp.getActiveAccount() || msalApp.getAllAccounts()[0]); return a ? { email: a.username || '', name: a.name || '' } : null; }
+    catch (e) { return null; }
+  }
+  function resolveDefaultOwner(owners, ownerId, hsEmail, person) {
+    const norm = v => String(v || '').trim().toLowerCase();
+    const live = (owners || []).filter(o => o && o.id);
+    if (ownerId && (!live.length || live.some(o => String(o.id) === String(ownerId)))) return String(ownerId);
+    const byEmail = e => { e = norm(e); if (!e) return ''; const m = live.find(o => norm(o.email) === e); return m ? String(m.id) : ''; };
+    let id = byEmail(hsEmail) || byEmail(person && person.email);
+    if (!id && person && norm(person.name)) {
+      const same = live.filter(o => norm(o.name) === norm(person.name));
+      if (same.length === 1) id = String(same[0].id);     // two reps with one name: do not guess
+    }
+    return id;
+  }
+  // Called once the Microsoft sign-in is known: it can arrive after the owner
+  // list has loaded, and by then the first attempt at a default has passed.
+  function defaultOwnersFromSignIn() {
+    if (!OWNERS.length) return;
+    const owners = OWNERS.map(o => ({ id: o.id, name: o.name, email: ownerEmailById[o.id] || '' }));
+    const sel = resolveDefaultOwner(owners, hsRep.ownerId, hsRep.email, signedInPerson());
+    if (sel) defaultOwners(sel);
+  }
   // Populate "Lead taken by" + "Deal owner" live from HubSpot owners (every rep + new hire).
   async function loadOwners(selId, email) {
     try {
@@ -675,13 +718,14 @@
       if (j.owners && j.owners.length) {
         j.owners.forEach(o => { if (o.id) ownerEmailById[String(o.id)] = o.email || ''; });
         OWNERS = j.owners.filter(o => o.id && o.name).map(o => ({ id: String(o.id), name: o.name }));
-        // Default Lead taken by + Deal owner to the connected rep — fall back to matching
-        // their email against the owner list if the owner id didn't resolve at connect time.
-        let sel = selId;
-        if (!sel && email) { const m = j.owners.find(o => (o.email || '').toLowerCase() === String(email).toLowerCase()); if (m) sel = String(m.id); }
+        // Default Lead taken by + Deal owner to the connected rep. If the owner id didn't
+        // resolve at connect time, fall back to email, then to the Microsoft sign-in
+        // (see resolveDefaultOwner).
+        hsRep = { ownerId: selId ? String(selId) : '', email: email || '' };
+        const sel = resolveDefaultOwner(j.owners, selId, email, signedInPerson());
         ['d_lead_taken_by', 'd_deal_owner'].forEach(id => {
-          const keep = sel || document.getElementById(id).value;   // preserve any prior pick
-          if (keep) setOwnerVal(id, keep);
+          const keep = document.getElementById(id).value || sel;   // a prior pick wins; the rep is only the default
+          if (keep) setOwnerVal(id, keep);   // also refreshes the shown name from the live list
         });
       }
     } catch (e) {}
@@ -729,13 +773,13 @@
       msalApp = new msal.PublicClientApplication(MSAL_CFG);
       await msalApp.initialize();
       const accts = msalApp.getAllAccounts();
-      if (accts.length) { msalApp.setActiveAccount(accts[0]); setMsStatus(accts[0]); loadTeams(); }
+      if (accts.length) { msalApp.setActiveAccount(accts[0]); setMsStatus(accts[0]); loadTeams(); defaultOwnersFromSignIn(); }
       else setMsStatus(null);
     } catch (e) { setMsStatus(null); }
   }
   async function msSignIn() {
     if (!msalApp) { await initMsal(); if (!msalApp) return; }
-    try { const res = await msalApp.loginPopup({ scopes: GRAPH_SCOPES }); msalApp.setActiveAccount(res.account); setMsStatus(res.account); loadTeams(); }
+    try { const res = await msalApp.loginPopup({ scopes: GRAPH_SCOPES }); msalApp.setActiveAccount(res.account); setMsStatus(res.account); loadTeams(); defaultOwnersFromSignIn(); }
     catch (e) { /* user closed the popup */ }
   }
   // interactive=true (default) is for user-gesture callers (clicking a team, posting) —
