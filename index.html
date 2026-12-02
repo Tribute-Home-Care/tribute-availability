@@ -1208,6 +1208,28 @@
     Object.keys(G).forEach(k => G[k].split(',').forEach(t => { m[t.toLowerCase().replace(/[^a-z0-9]/g, '')] = k; }));
     return m;
   })();
+  // Courtney 2026-12-02: the amount stayed blank because Market / region was empty
+  // (the town wasn't on the MA list, or the notes never named it). After the address
+  // check, fill a blank market from the nearest office within 60 miles, so the
+  // estimate can run. Never overwrites a market someone picked.
+  const MARKET_CENTERS = { BAL:[39.29,-76.61], ANN:[38.98,-76.49], BET:[38.98,-77.10], BOS:[42.36,-71.06],
+    MWB:[42.30,-71.40], NB:[42.55,-70.95], SB:[42.10,-71.00], CHI:[41.88,-87.63] };
+  function nearestMarket(lat, lon) {
+    if (!(isFinite(lat) && isFinite(lon))) return '';
+    let best = '', bd = Infinity;
+    Object.keys(MARKET_CENTERS).forEach(k => { const [a, b] = MARKET_CENTERS[k];
+      const d = Math.hypot(a - lat, (b - lon) * Math.cos(lat * Math.PI / 180)); if (d < bd) { bd = d; best = k; } });
+    return bd * 69 < 60 ? best : '';
+  }
+  function fillBlankMarket(coords, d) {
+    const el = document.getElementById('d_market_region'); if (!el || el.value) return;
+    const guess = { NOB: 'NB', SOB: 'SB' };
+    const g = d && d.likely_pickups_market_guessed;
+    const m = (coords && nearestMarket(+coords.lat, +coords.lon)) || (g ? (guess[g] || g) : '');
+    if (!m) return;
+    setSelectVal('d_market_region', m);
+    autoFillAmount();
+  }
   function deriveMarket(city, stateAbbr) {
     const st = String(stateAbbr || '').trim().toLowerCase();
     if (st === 'il' || st === 'illinois') return 'CHI';
@@ -1258,7 +1280,7 @@
     const b = basisEl();
     if (amountManual) { if (b) b.textContent = 'Manual amount — kept as entered (won’t be auto-recalculated).'; return; }
     const { market, hrs, wk, days, est } = currentEstimate(refHint);
-    if (!market || (!hrs && !wk)) { if (b) b.textContent = 'Set market + hours per visit to auto-estimate.'; return; }
+    if (!market || (!hrs && !wk)) { if (b) b.textContent = !market ? 'Pick the Market / region (a few fields down) and the amount fills in.' : 'Set hours per visit (or weekly hours) to auto-estimate.'; return; }
     if (est > 0) {
       const a = document.getElementById('d_amount'); if (a) a.value = String(est);
       if (b) b.textContent = wk ? ('Auto-estimated from ' + wk + ' hrs/week. Edit to override — your number is kept.')
@@ -1525,6 +1547,7 @@
       if (res.status === 401) { clearKey(); showGate('Wrong password — try again.'); out.innerHTML=''; return; }
       const d = await res.json();
       lastResult = d;
+      fillBlankMarket(coords, d);
       out.innerHTML = render(d);
       wireResult(d);
       setAvailResult(d);
