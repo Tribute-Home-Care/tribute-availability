@@ -274,6 +274,42 @@
   ::-webkit-scrollbar-track { background:transparent; }
   ::-webkit-scrollbar-thumb { background:#D1D5DB; border-radius:999px; }
   ::-webkit-scrollbar-thumb:hover { background:#9CA3AF; }
+  /* Tool vs outcome funnel (2026-12-11) */
+  .tf { background:var(--card); border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow-card); margin:0 0 22px; }
+  .tf > summary { cursor:pointer; list-style:none; padding:14px 18px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:13px; color:var(--ink2); }
+  .tf > summary::-webkit-details-marker { display:none; }
+  .tf > summary b { font-family:var(--display); font-size:14.5px; color:var(--ink); font-weight:600; }
+  .tf > summary .tfhead { color:var(--muted); }
+  .tf > summary .tfcaret { margin-left:auto; color:var(--muted); font-size:12px; }
+  .tf[open] > summary .tfcaret::after { content:' ▲'; } .tf:not([open]) > summary .tfcaret::after { content:' ▼'; }
+  .tfbody { padding:4px 18px 18px; border-top:1px solid var(--line2); }
+  .tfchips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:12px 0; font-size:12px; }
+  .tfchips .lbl { color:var(--muted); margin-right:2px; }
+  .tfchip { border:1px solid var(--line); background:#fff; color:var(--muted); border-radius:9px; padding:5px 11px; font-weight:600; cursor:pointer; font-size:12px; }
+  .tfchip.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .tftiles { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; margin-bottom:10px; }
+  .tftile { border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:#fff; }
+  .tftile .k { font-size:10.5px; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); }
+  .tftile .v { font-family:var(--display); font-size:22px; font-weight:700; color:var(--ink); font-variant-numeric:tabular-nums; }
+  .tftile .s { font-size:11.5px; color:var(--muted); }
+  .tfwatch { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:12px; }
+  .tfwatch button { text-align:left; border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:var(--secondary); cursor:pointer; font:inherit; color:var(--ink2); }
+  .tfwatch button.on { border-color:var(--ink); box-shadow:0 0 0 2px var(--line); }
+  .tfwatch .v { font-family:var(--display); font-size:20px; font-weight:700; color:var(--ink); }
+  .tfwatch .s { font-size:11.5px; color:var(--muted); }
+  table.tfgrid { border-collapse:collapse; width:100%; font-size:12.5px; margin-bottom:12px; }
+  table.tfgrid th, table.tfgrid td { border-bottom:1px solid var(--line2); padding:7px 8px; text-align:right; }
+  table.tfgrid th:first-child, table.tfgrid td:first-child { text-align:left; }
+  table.tfgrid th { font-size:11px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:0.04em; }
+  table.tfgrid td button { border:none; background:none; font:inherit; font-variant-numeric:tabular-nums; color:var(--ink); cursor:pointer; text-decoration:underline dotted; padding:0; }
+  table.tfgrid td button.on { font-weight:700; color:var(--brand-d); }
+  table.tflist { border-collapse:collapse; width:100%; font-size:12.5px; }
+  table.tflist th, table.tflist td { border-bottom:1px solid var(--line2); padding:6px 8px; text-align:left; }
+  table.tflist th { font-size:11px; color:var(--muted); font-weight:600; }
+  .tfpill { display:inline-block; border-radius:7px; padding:1px 7px; font-size:11px; font-weight:600; }
+  .tfpill.yes { background:#E2F2EC; color:#0F6E56; } .tfpill.hedge { background:#F8EEDB; color:#92580B; }
+  .tfnote { font-size:11.5px; color:var(--muted); margin-top:8px; }
+  @media (max-width:760px){ .tftiles{grid-template-columns:repeat(2,1fr);} .tfwatch{grid-template-columns:1fr;} }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
@@ -340,6 +376,10 @@
   </nav>
 
   <div id="view-intake">
+  <details class="tf" id="tf">
+    <summary><b>Tool vs outcome</b><span class="tfhead" id="tfHead">What the availability check said, what we told the family, and how the lead ended</span><span class="tfcaret">Open</span></summary>
+    <div class="tfbody" id="tfBody"><div class="tfnote">Loading…</div></div>
+  </details>
   <p class="sub">Recurring care · can we confirm now, or confirm a few days with the team?</p>
 
   <div class="card" id="leadCard">
@@ -1471,6 +1511,101 @@
   });
 
   const esc = s => String(s ?? '').replace(/[&<>]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[m]));
+
+  // --- Tool vs outcome funnel (Andrew 2026-12-11, for Galip + Scheduling) ---
+  // Every HubSpot deal with "What the Availability Tool Said" filled in:
+  // what the tool said, what the lead taker told the family, how it ended.
+  (function toolFunnel(){
+    const box = document.getElementById('tf'), body = document.getElementById('tfBody'), head = document.getElementById('tfHead');
+    if (!box) return;
+    const STATE_OF = {BOS:'MA',MWB:'MA',NB:'MA',SB:'MA',BAL:'MD',ANN:'MD',BET:'MD',CHI:'IL'};
+    const OUT = [['won','Closed won'],['utf','Lost: unable to fill'],['client','Lost: client decision'],['turndown','Turndown'],['open','Still open']];
+    const f = { hours:'long', period:'all', state:'all', pick:null };
+    let rows = null, loading = false;
+    const pct = (a,b) => b ? Math.round(100*a/b) + '%' : 'n/a';
+    async function load(fresh){
+      if (loading) return; loading = true;
+      body.innerHTML = '<div class="tfnote">Loading from HubSpot…</div>';
+      try {
+        const token = window.tributeKsfGate && window.tributeKsfGate.getToken ? await window.tributeKsfGate.getToken() : null;
+        const h = {}; let u = VIVPROXY + '?endpoint=availability_funnel' + (fresh ? '&refresh=1' : '');
+        if (token) h.Authorization = 'Bearer ' + token; else u += '&key=' + encodeURIComponent(getKey());
+        const r = await fetch(u, { headers:h });
+        if (!r.ok) throw new Error(r.status === 401 ? 'Sign in first' : 'HubSpot did not answer (' + r.status + ')');
+        const d = await r.json(); rows = d.rows || []; box.dataset.asof = d.generatedAt || '';
+        draw();
+      } catch (e) { body.innerHTML = '<div class="tfnote">Could not load: ' + esc(e.message) + '</div>'; }
+      finally { loading = false; }
+    }
+    function filtered(){
+      const since = f.period === '30' ? new Date(Date.now() - 30*864e5).toISOString().slice(0,10) : '';
+      return rows.filter(r => (f.hours === 'all' || r.hours === f.hours)
+        && (!since || (r.created || '') >= since)
+        && (f.state === 'all' || STATE_OF[r.market] === f.state));
+    }
+    function chips(key, opts){
+      return opts.map(([v,l]) => '<button type="button" class="tfchip' + (f[key] === v ? ' on' : '') + '" data-k="' + key + '" data-v="' + v + '">' + l + '</button>').join('');
+    }
+    function draw(){
+      const R = filtered(), n = R.length;
+      const ty = R.filter(r => r.tool === 'yes'), th = R.filter(r => r.tool === 'hedge');
+      const both = R.filter(r => r.taker === 'yes' || r.taker === 'hedge');
+      const followed = both.filter(r => r.taker === r.tool);
+      const won = R.filter(r => r.outcome === 'won'), utf = R.filter(r => r.outcome === 'utf');
+      const decided = R.filter(r => r.outcome !== 'open');
+      const W = {
+        yes_utf: ['Tool said yes, lost to unable to fill', 'The tool was too hopeful', R.filter(r => r.tool === 'yes' && r.outcome === 'utf')],
+        hedge_won: ['Tool said hedge, closed won', 'The tool may be too careful', R.filter(r => r.tool === 'hedge' && r.outcome === 'won')],
+        yes_hedged: ['Tool said yes, lead taker hedged', 'A hedge we may not have needed', R.filter(r => r.tool === 'yes' && r.taker === 'hedge')],
+      };
+      head.textContent = n + ' leads · tool said yes on ' + ty.length + ' · ' + won.length + ' won · ' + utf.length + ' unable to fill'
+        + (f.hours === 'long' ? ' (long hours)' : '');
+      let h = '<div class="tfchips"><span class="lbl">Hours</span>' + chips('hours', [['long','Long (A and B)'],['short','Short (C and D)'],['livein','Live-in'],['all','All']])
+        + '<span class="lbl" style="margin-left:10px">Created</span>' + chips('period', [['30','Last 30 days'],['all','All']])
+        + '<span class="lbl" style="margin-left:10px">State</span>' + chips('state', [['all','All'],['MA','MA'],['MD','MD'],['IL','IL']])
+        + '</div>';
+      h += '<div class="tftiles">'
+        + tile('Leads checked', n, 'tool answer in HubSpot')
+        + tile('Tool said yes', ty.length, pct(ty.length, n) + ' · hedge on ' + th.length)
+        + tile('Followed the tool', followed.length, pct(followed.length, both.length) + ' of ' + both.length + ' with an answer')
+        + tile('Closed won', won.length, pct(won.length, decided.length) + ' of ' + decided.length + ' decided')
+        + tile('Unable to fill', utf.length, pct(utf.length, decided.length) + ' of decided') + '</div>';
+      h += '<div class="tfwatch">' + Object.entries(W).map(([k,[t,s,list]]) =>
+        '<button type="button" data-pick="w:' + k + '" class="' + (f.pick === 'w:' + k ? 'on' : '') + '"><div class="v">' + list.length + '</div><div>' + esc(t) + '</div><div class="s">' + esc(s) + '</div></button>').join('') + '</div>';
+      h += '<table class="tfgrid"><tr><th>Tool said</th>' + OUT.map(o => '<th>' + o[1] + '</th>').join('') + '<th>Total</th></tr>';
+      for (const [tv, tl, list] of [['yes','Yes', ty], ['hedge','Hedge', th]]) {
+        h += '<tr><td><span class="tfpill ' + tv + '">' + tl + '</span></td>' + OUT.map(([o]) => {
+          const c = list.filter(r => r.outcome === o).length, key = 'c:' + tv + ':' + o;
+          return '<td>' + (c ? '<button type="button" data-pick="' + key + '" class="' + (f.pick === key ? 'on' : '') + '">' + c + '</button>' : '0') + '</td>';
+        }).join('') + '<td>' + list.length + '</td></tr>';
+      }
+      h += '</table>';
+      let pickList = null, pickTitle = '';
+      if (f.pick && f.pick.startsWith('w:') && W[f.pick.slice(2)]) { pickList = W[f.pick.slice(2)][2]; pickTitle = W[f.pick.slice(2)][0]; }
+      else if (f.pick && f.pick.startsWith('c:')) { const [, tv, o] = f.pick.split(':'); pickList = R.filter(r => r.tool === tv && r.outcome === o);
+        pickTitle = 'Tool said ' + (tv === 'yes' ? 'yes' : 'hedge') + ' · ' + (OUT.find(x => x[0] === o) || [,''])[1]; }
+      if (pickList) {
+        h += '<div style="font-size:12.5px;font-weight:600;margin:4px 0 6px">' + esc(pickTitle) + ' (' + pickList.length + ')</div>';
+        h += pickList.length ? '<table class="tflist"><tr><th>Deal</th><th>Created</th><th>Market</th><th>Level</th><th>Owner</th><th>Tool</th><th>Told family</th><th>Stage</th></tr>'
+          + pickList.map(r => '<tr><td><a href="https://app.hubspot.com/contacts/20728926/record/0-3/' + encodeURIComponent(r.id) + '" target="_blank" rel="noopener">' + esc(r.name || r.id) + '</a></td><td>' + esc(r.created) + '</td><td>' + esc(r.market) + '</td><td>' + esc(r.level)
+            + '</td><td>' + esc(r.owner) + '</td><td><span class="tfpill ' + r.tool + '">' + (r.tool === 'yes' ? 'Yes' : 'Hedge') + '</span></td><td>'
+            + (r.taker === 'yes' ? 'Yes' : r.taker === 'hedge' ? 'Hedged' : r.taker === 'no' ? 'No' : r.taker === 'not_discussed' ? 'Not discussed' : '') + '</td><td>' + esc(r.stage_label) + '</td></tr>').join('') + '</table>'
+          : '<div class="tfnote">None.</div>';
+      } else h += '<div class="tfnote">Click a number to see the deals behind it.</div>';
+      h += '<div class="tfnote">From HubSpot "What the Availability Tool Said" (entered after the call) and "Hedged?". Long hours = service level A or B.'
+        + (box.dataset.asof ? ' As of ' + esc(new Date(box.dataset.asof).toLocaleString()) + '.' : '')
+        + ' <button type="button" class="tfchip" data-refresh="1" style="padding:2px 9px;margin-left:4px">Refresh</button></div>';
+      body.innerHTML = h;
+    }
+    function tile(k, v, s){ return '<div class="tftile"><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div><div class="s">' + esc(s) + '</div></div>'; }
+    body.addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.refresh) { load(true); return; }
+      if (b.dataset.k) { f[b.dataset.k] = b.dataset.v; f.pick = null; draw(); return; }
+      if (b.dataset.pick) { f.pick = f.pick === b.dataset.pick ? null : b.dataset.pick; draw(); }
+    });
+    box.addEventListener('toggle', () => { if (box.open && !rows) load(false); });
+  })();
   // "2026-11-22" reads badly out loud; say "Sunday, November 22".
   const friendlyDates = s => String(s ?? '').replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (m, y, mo, d) => {
     const dt = new Date(+y, +mo - 1, +d); if (isNaN(dt)) return m;
@@ -1572,6 +1707,8 @@
         const title = cell.label + ': ' + cell.local + ' local free'
           + (cell.booked_that_date ? ', ' + cell.booked_that_date + ' already booked that date' : '')
           + (cell.off_that_date ? ', ' + cell.off_that_date + ' off that date' : '')
+          + (cell.off_week_that_date ? ', ' + cell.off_week_that_date + ' every-other-weekend caregiver(s) off that week' : '')
+          + (cell.every_other ? ', ' + cell.every_other + ' every-other-weekend caregiver(s) counted as half' : '')
           + (cell.usual_day_unbooked ? ', ' + cell.usual_day_unbooked + ' of them usually work this day and have nothing booked (counted; confirm first)' : '')
           + (cell.competing_demand ? ', ' + cell.competing_demand + (g.mode === 'short' ? ' open visit(s) nearby that date' : ' open booking set(s)') : '')
           + (cell.extended ? ', ' + cell.extended + ' beyond ' + (g.radius_miles || 30) + 'mi' : '')
