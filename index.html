@@ -641,9 +641,10 @@
 
   <div id="view-guide" class="hide">
     <div class="gdbar ldtabs" style="margin:0 0 12px">
-      <button type="button" class="on" id="gdNew" onclick="showGuide('whats-new.html')">What's new</button>
+      <button type="button" class="on" id="gdSched" onclick="showGuide('closed-won-schedule.html')">Closed Won schedules</button>
+      <button type="button" id="gdNew" onclick="showGuide('whats-new.html')">What's new</button>
       <button type="button" id="gdFull" onclick="showGuide('index.html')">Full user guide</button>
-      <a href="guide/whats-new.html" id="gdOpen" target="_blank" rel="noopener" style="margin-left:auto;font-size:12.5px;font-weight:600;color:var(--teal-d)">Open in a new tab ↗</a>
+      <a href="guide/closed-won-schedule.html" id="gdOpen" target="_blank" rel="noopener" style="margin-left:auto;font-size:12.5px;font-weight:600;color:var(--teal-d)">Open in a new tab ↗</a>
     </div>
     <iframe id="gdFrame" title="Lead Taker Tool guide"></iframe>
   </div>
@@ -2201,12 +2202,13 @@
     document.getElementById('view-leaddesk').classList.toggle('hide', v !== 'leaddesk');
     document.getElementById('view-guide').classList.toggle('hide', v !== 'guide');
     if (v === 'leaddesk') LD.init();
-    if (v === 'guide' && !document.getElementById('gdFrame').src) showGuide('whats-new.html');
+    if (v === 'guide' && !document.getElementById('gdFrame').src) showGuide('closed-won-schedule.html');
   }));
   // Guide tab: the user guide pages, embedded (same site, same Microsoft sign-in).
   function showGuide(page) {
     document.getElementById('gdFrame').src = 'guide/' + page + '?embed=1';
     document.getElementById('gdOpen').href = 'guide/' + page;
+    document.getElementById('gdSched').classList.toggle('on', page === 'closed-won-schedule.html');
     document.getElementById('gdNew').classList.toggle('on', page === 'whats-new.html');
     document.getElementById('gdFull').classList.toggle('on', page === 'index.html');
   }
@@ -2460,7 +2462,10 @@
       $('ldGen').textContent=sendNow?'Generating and sending…':'Generating…';
       try{
         const r=await _authFetch(HS_BASE+'/csagenerate?sid='+encodeURIComponent(hsSid()),{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({dealId:d.id, market:d.market||'', template:t, clientName, clientEmail, signerName, signerRelationship:signerRel, emailSubject:$('ldSubject').value, emailBlurb:$('ldBody').value, prefill:pf, send:!!sendNow})});
+          body:JSON.stringify({dealId:d.id, market:d.market||'', template:t, clientName, clientEmail, signerName, signerRelationship:signerRel, emailSubject:$('ldSubject').value, emailBlurb:$('ldBody').value, prefill:pf, send:!!sendNow,
+            // The grid behind this CSA, so the client's booking sets can be built in Viv at Closed Won.
+            schedule:{ market:d.market||'', startDate:$('ldStartDate').value||d.startDate||'',
+              rows:DAYS.map((dn,di)=>(parsed.rows[di]||[]).filter(Boolean).map(v=>({win:v.win||'', hours:v.hours||0, livein:!!v.livein, set:!!v.set, bad:!!v.bad, rate:rateOf(v,t)}))) }})});
         const j=await r.json().catch(()=>({}));
         if(j.error==='docusign_not_connected'){ $('ldGen').innerHTML=j.reason==='expired'?'Your DocuSign login expired. Sign in again in the window that just opened, then click Generate again.':'Connect DocuSign (top-right) first.'; dsWhoami(); dsConnect(); return; }
         if(!j.ok){ $('ldGen').innerHTML='<span style="color:var(--danger)">Error: '+(j.error||'failed')+(j.detail?(' — '+j.detail):'')+'</span>'; return; }
