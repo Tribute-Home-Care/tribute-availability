@@ -2461,6 +2461,7 @@
         <div style="display:flex;gap:12px;align-items:center;margin-top:18px">
           <button type="button" class="go" style="width:auto;margin:0" onclick="LD.gen(true)" title="Creates the CSA and emails it to the signer right away. You'll confirm the details first.">Generate &amp; send</button>
           <button type="button" class="toggle" style="margin:0" onclick="LD.gen()" title="Creates a draft in your DocuSign to review before sending.">Draft only</button>
+          ${d.stage==='closedwon'?`<button type="button" class="toggle" style="margin:0" onclick="LD.buildOnly(this)" title="This client is already Closed Won and their CSA went out another way. Builds the open visits in Viv from the grid above, without sending a CSA.">Build schedule in Viv (no CSA)</button>`:''}
           <button type="button" class="toggle" style="margin:0" onclick="LD.close()">Back to queue</button>
           <button type="button" class="toggle" style="margin:0" onclick="LD.mark('sent')" title="The CSA already went out another way. Removes this lead from the queue.">Already sent</button>
           <button type="button" class="toggle" style="margin:0" onclick="LD.mark('dismissed')" title="This lead does not need a CSA. Removes it from the queue.">No CSA needed</button>
@@ -2478,6 +2479,34 @@
       catch(e){ parsed=parseSchedule(txt, DEALS[cur].hpd); parsed.aiNote='Couldn’t reach the AI reader, so this is a basic read. Check every day and edit the grid directly.'; }
       if(btn){ btn.disabled=false; btn.textContent='Apply'; }
       renderGrid(); updateNote(); }
+    // Closed Won, CSA sent some other way: build the Viv schedule from the grid on screen, no CSA.
+    async function buildOnly(btn){
+      const d=DEALS[cur], t=$('ldTmpl').value, sd=$('ldStartDate').value||d.startDate||'';
+      if(parsed.rows.flat().some(v=>v&&v.bad)){ $('ldGen').innerHTML='<span style="color:var(--danger)">Fix the time shown in red first.</span>'; return; }
+      const cells=parsed.rows.flat().filter(Boolean);
+      if(!cells.length){ $('ldGen').innerHTML='<span style="color:var(--danger)">The grid is empty. Add the visits first.</span>'; return; }
+      if(cells.some(v=>!v.livein&&!v.win)){ $('ldGen').innerHTML='<span style="color:var(--danger)">Every visit needs a clock time (for example 9a-1p) before it can be built.</span>'; return; }
+      if(!sd){ $('ldGen').innerHTML='<span style="color:var(--danger)">Enter the start of care date first.</span>'; return; }
+      if(cells.some(v=>!(Number(rateOf(v,t))>0))){ $('ldGen').innerHTML='<span style="color:var(--danger)">A visit has no rate. Type the rate into the grid first, so the visits are not built at $0.</span>'; return; }
+      const lines=DAYS.map((dn,di)=>{ const vs=(parsed.rows[di]||[]).filter(Boolean); return vs.length?dn+': '+vs.map(v=>(v.livein?'Live-in':v.win)+' at $'+rateOf(v,t)+(v.livein?'/day':'/hr')).join(', '):''; }).filter(Boolean);
+      if(!confirm('Build this schedule in Viv for '+d.name+'?\n\n'+lines.join('\n')+'\n\nStarts '+sd+'. Open visits, no caregiver.\nNo CSA is sent. Check the times and rates match the signed agreement.')) return;
+      btn.disabled=true; $('ldGen').textContent='Building the schedule in Viv…';
+      try{
+        const r=await _authFetch(HS_BASE+'/csaschedule',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({dealId:d.id, market:d.market||'', template:t, schedule:{ market:d.market||'', startDate:sd,
+            rows:DAYS.map((dn,di)=>(parsed.rows[di]||[]).filter(Boolean).map(v=>({win:v.win||'', hours:v.hours||0, livein:!!v.livein, set:!!v.set, bad:!!v.bad, rate:rateOf(v,t)}))) }})});
+        const j=await r.json().catch(()=>({})); const st=(j.schedule||{}).status||'';
+        const say={built:'✅ Schedule built in Viv. Scheduling has been told.', partial:'⚠ Part of the schedule was built. Scheduling has been told what is left.',
+          already_built:'This client\'s schedule was already built.', already_partial:'This client\'s schedule was already built in part.', already_exists:'This client already has booking sets in Viv, so nothing was added.',
+          exists:'This client already has booking sets in Viv, so nothing was added. Scheduling has been asked to compare.',
+          no_viv_client_yet:'Saved. The client is not in Viv yet; the schedule will be built within a few minutes of them appearing.',
+          left_to_webhook:'Saved. This deal is not Closed Won yet, so the schedule will be built when the CSA goes out or the deal is closed.',
+          timeout_sweep_will_retry:'Saved. Viv is slow right now; the schedule will be built within 5 minutes.',
+          needs_manual:'Could not build this one automatically. Scheduling has been asked to build it by hand.', already_needs_manual:'Could not build this one automatically. Scheduling has already been asked to build it by hand.'}[st];
+        if(!r.ok||!j.ok) throw new Error(j.detail||j.error||('HTTP '+r.status));
+        $('ldGen').textContent=say||('Saved ('+st+').'); }
+      catch(e){ $('ldGen').innerHTML='<span style="color:var(--danger)">Could not build the schedule: '+awEsc(e.message)+'</span>'; }
+      btn.disabled=false; }
     async function gen(sendNow){
       const d=DEALS[cur], t=$('ldTmpl').value;
       const clientName=$('ldClientName').value.trim(), clientEmail=$('ldClientEmail').value.trim();
@@ -2740,7 +2769,7 @@
     }
     async function loadAwaitCount(){ try{ const r=await _authFetch(HS_BASE+'/csaawaiting'); if(!r.ok) return; const j=await r.json(); AW=j.items||[];
       const n=AW.filter(x=>x.status==='sent'||x.status==='opened').length; $('ldTabW').textContent='Waiting on signature'+(n?' ('+n+')':''); }catch(e){} }
-    return {init, tab, signedView, signedBack, signedPick, signedLink, signedDocs, signedPickDoc, signedFile, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
+    return {init, tab, buildOnly, signedView, signedBack, signedPick, signedLink, signedDocs, signedPickDoc, signedFile, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
   })();
 </script>
 </body>
