@@ -272,6 +272,9 @@
   .sgside .sm { font-size:12px; color:var(--muted); }
   .sgside a.sgbtn, .sgside button.sgbtn { display:block; text-align:center; font:inherit; font-size:13px; font-weight:600; padding:10px 13px; border-radius:9px; border:1px solid var(--line); background:#fff; color:var(--ink); text-decoration:none; cursor:pointer; }
   .sgside a.sgbtn.dark { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .sgok.sgamber { color:var(--hedge); background:var(--hedge-bg); border-color:var(--hedge-line); }
+  .sgok.sgred { color:var(--danger); background:var(--danger-bg); border-color:var(--danger-line); }
+  .sgok.sggrey { color:var(--muted); background:var(--secondary); border-color:var(--line); }
   .sgok { display:inline-block; font-size:11.5px; font-weight:600; padding:3px 10px; border-radius:999px; color:var(--yes); background:var(--yes-bg); border:1px solid var(--yes-line); white-space:nowrap; }
   .awh { font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin:18px 0 8px; }
   @media (max-width:720px){ .awrow { grid-template-columns:1fr; } .awrow .acts { justify-content:flex-start; } }
@@ -2517,7 +2520,7 @@
     const sgDate=iso=>iso?new Date(iso).toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'2-digit'}):'';
     async function loadSigned(force){
       if(!sgWired){ $('sgSearch').addEventListener('input',renderSigned); $('sgMarket').addEventListener('change',renderSigned); sgWired=true; }
-      if(sgLoaded&&!force){ renderSigned(); return; }
+      if(sgLoaded&&!force){ renderSigned(); scanSigned(); return; }
       $('sgList').innerHTML='<div class="muted" style="padding:12px">Loading signed CSAs from DocuSign…</div>'; $('sgCount').textContent=''; $('sgNote').textContent='';
       try{ const r=await _authFetch(HS_BASE+'/csasigned?days=180&sid='+encodeURIComponent(hsSid())); const j=await r.json().catch(()=>({}));
         if(j.error==='docusign_not_connected'){ $('sgList').innerHTML='<div class="ldnote">Connect DocuSign (top-right) to load signed CSAs, then open this tab again.</div>'; return; }
@@ -2527,7 +2530,33 @@
         $('sgMarket').innerHTML='<option value="">All markets</option>'+mk.map(m=>'<option>'+awEsc(m)+'</option>').join('');
         $('sgNote').textContent='Signed in the last '+(j.days||180)+' days, as seen by the DocuSign login connected here'+(j.viewer?' ('+j.viewer+')':'')+'. Read-only.'; }
       catch(e){ $('sgList').innerHTML='<div class="ldnote">Could not load: '+awEsc(e.message)+'</div>'; return; }
-      renderSigned(); }
+      renderSigned(); scanSigned(); }
+    // Where the CSA stands in Viv: auto-filed by us, or what a check of the client's documents found.
+    function sgViv(r){ const v=r.viv||{}, d=v.docDate?sgDate(v.docDate):'';
+      const M={auto:['ok','✓ Auto-filed in Viv','Filed into the client\'s documents automatically when it was signed.'],
+        found:['ok','✓ CSA in Viv','A Client Service Agreement was added to this client in Viv'+(d?' on '+d:'')+(v.by?' by '+v.by:'')+'.'],
+        older:['amber','Older CSA in Viv','The only Client Service Agreement on this client in Viv'+(d?' is from '+d:'')+', before this one was signed.'],
+        none:['red','No CSA in Viv','This client is in Viv, but no Client Service Agreement is in their documents.'],
+        no_client:['grey','Client not found in Viv','Could not find a Viv client that matches this agreement.'],
+        ambiguous:['grey','More than one match in Viv','More than one Viv client matches this name, so it was not checked.'],
+        error:['grey','Could not check Viv','The check failed. It will try again next time.']};
+      return M[v.status]||['grey','Checking Viv…','Looking for a Client Service Agreement on this client in Viv.']; }
+    function sgBadge(r){ const b=sgViv(r); return '<span class="sgok sg'+b[0]+'" title="'+awEsc(b[2])+'">'+b[1]+'</span>'; }
+    // Work through the CSAs that were not auto-filed, a few at a time, and fill in what Viv has.
+    let sgScanning=false;
+    async function scanSigned(){ if(sgScanning) return; sgScanning=true;
+      try{ const stale=r=>!r.viv||(r.viv.status!=='auto'&&r.viv.status!=='found'&&!(Date.now()-Date.parse(r.viv.at||0)<864e5));
+        const todo=SG.filter(stale).map(r=>r.envelopeId);
+        for(let i=0;i<todo.length&&tabNow==='s';i+=4){ const ids=todo.slice(i,i+4);
+          let j={}; try{ const r=await _authFetch(HS_BASE+'/csasignedscan?sid='+encodeURIComponent(hsSid()),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({envelopeIds:ids})});
+            j=await r.json().catch(()=>({})); if(!r.ok) break; }catch(e){ break; }
+          ids.forEach(id=>{ const row=SG.find(x=>x.envelopeId===id), sc=(j.results||{})[id]; if(!row) return;
+            if(!sc){ row.viv={status:'error',at:new Date().toISOString()}; return; }
+            row.viv=sc; if(sc.cid&&!row.vivCid) row.vivCid=sc.cid; if(sc.client) row.client=sc.client; if(sc.market&&!row.market) row.market=sc.market; if(sc.csm&&!row.csm) row.csm=sc.csm; });
+          const cur=$('sgMarket').value, mk=[...new Set(SG.map(x=>x.market).filter(Boolean))].sort();
+          $('sgMarket').innerHTML='<option value="">All markets</option>'+mk.map(m=>'<option'+(m===cur?' selected':'')+'>'+awEsc(m)+'</option>').join('');
+          if($('sgDoc').classList.contains('hide')) renderSigned(); } }
+      finally{ sgScanning=false; } }
     function renderSigned(){
       const q=$('sgSearch').value.trim().toLowerCase(), mk=$('sgMarket').value;
       const rows=SG.filter(r=>(!mk||r.market===mk)&&(!q||[r.client,r.signerName,r.csm,r.sentBy,r.signerEmail].join(' ').toLowerCase().includes(q)));
@@ -2536,7 +2565,7 @@
           <div><div class="nm">${awEsc(r.client)}</div><div class="sm">${[r.market?awEsc(r.market):'',r.csm?'CSM: '+awEsc(r.csm):''].filter(Boolean).join(' · ')}</div></div>
           <div><div>Signed by <b>${awEsc(r.signerName||'')}</b>${r.relationship?' ('+awEsc(r.relationship)+')':''}</div><div class="sm">${awEsc(r.signerEmail||'')}</div></div>
           <div><div>Signed ${sgDate(r.signedAt)}</div><div class="sm">Sent by ${awEsc(r.sentBy||'?')}${r.sentAt?' · '+sgDate(r.sentAt):''}</div></div>
-          <div class="acts">${(r.filed==='filed'||r.filed==='duplicate')?'<span class="sgok">✓ In Viv</span>':''}
+          <div class="acts">${sgBadge(r)}
             <button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedView('${awEsc(r.envelopeId)}')">View signed CSA</button></div></div>`).join('')
         :'<div class="muted" style="padding:12px">'+(SG.length?'No signed CSA matches that search.':'No signed CSAs found.')+'</div>'; }
     function signedBack(){ if(sgUrl){ try{ URL.revokeObjectURL(sgUrl); }catch(e){} sgUrl=null; }
@@ -2544,17 +2573,16 @@
     async function signedView(id){ const r0=SG.find(x=>x.envelopeId===id); if(!r0) return;
       $('sgListWrap').classList.add('hide'); $('sgDoc').classList.remove('hide'); window.scrollTo(0,0);
       $('sgPaper').innerHTML='<div class="muted" style="padding:22px">Loading the signed CSA…</div>';
-      const filed=r0.filed==='filed'||r0.filed==='duplicate';
       const side=dl=>`<div class="nm">${awEsc(r0.client)}</div>
         <div class="sm">${[r0.market?awEsc(r0.market):'',r0.csm?'CSM: '+awEsc(r0.csm):''].filter(Boolean).join(' · ')}</div>
-        <div><span class="sgok">Signed ${sgDate(r0.signedAt)}</span></div>
+        <div><span class="sgok">Signed ${sgDate(r0.signedAt)}</span> ${sgBadge(r0)}</div>
         ${dl?`<a class="sgbtn dark" href="${dl}" download="${awEsc(r0.client)} - signed CSA.pdf">Download PDF</a>`:''}
         ${r0.vivCid?`<a class="sgbtn" href="https://tribute.mavencare.com/client/${awEsc(r0.vivCid)}/documents/documentation" target="_blank" rel="noopener">Open client in Viv</a>`:''}
         <div style="border-top:1px solid var(--line);padding-top:9px;margin-top:3px"><div style="font-weight:600;margin-bottom:3px">History</div>
           <div class="sm">Sent by ${awEsc(r0.sentBy||'?')}${r0.sentAt?' · '+sgDate(r0.sentAt):''}</div>
           <div class="sm">Signed by ${awEsc(r0.signerName||'')}${r0.relationship?' ('+awEsc(r0.relationship)+')':''} · ${sgDate(r0.signedAt)}</div>
           <div class="sm">${awEsc(r0.signerEmail||'')}</div>
-          <div class="sm">${filed?'Filed into Viv':'Not matched to a Viv client by the auto-file'}</div></div>`;
+          <div class="sm">${awEsc(sgViv(r0)[2])}</div></div>`;
       $('sgSide').innerHTML=side(null);
       try{ const r=await _authFetch(HS_BASE+'/csasigneddoc?envelopeId='+encodeURIComponent(id)+'&sid='+encodeURIComponent(hsSid()));
         if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.error==='docusign_not_connected'?'Connect DocuSign (top-right) first.':j.error==='no_access'?'The DocuSign login connected here cannot open this one.':(j.error||('HTTP '+r.status))); }
