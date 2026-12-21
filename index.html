@@ -1130,7 +1130,10 @@
     return m ? JSON.parse(m[0]) : { subject: '', body: txt };
   }
   // Returns the recipient list on success, null if there's no referral source to thank.
+  // A lead named "ZZ TEST" is a test run: it must never email an RDM or post to Teams (Andrew 2026-12-21).
+  function isZzTestLead() { return /\bzz\s*test/i.test([dval('d_dealname'), dval('d_client_name'), dval('d_client_last')].join(' ')); }
   async function sendReferralThankYou() {
+    if (isZzTestLead()) return null;
     const partner = referralPartnerName();
     if (!partner) return null;
     const emails = rdmEmails();
@@ -1178,7 +1181,8 @@
         else if (j.error === 'not_connected') { res.innerHTML = '<div class="caveat">HubSpot session expired — reconnect (top-right).</div>'; hsConnect(); actionBtns().forEach(b => b.disabled = false); return; }
         else msg += '<div class="caveat"><b>Could not create deal:</b> ' + esc(j.error || 'unknown') + (j.detail ? ' — ' + esc(j.detail) : '') + '</div>';
       }
-      if (doTeams) {
+      if (doTeams && isZzTestLead()) msg += '<div class="caveat">Test lead (ZZ TEST): nothing was posted to Teams.</div>';
+      else if (doTeams) {
         const teamId = dval('d_team'), chId = dval('d_channel'), teamsText = dval('d_teams');
         if (!teamId || !chId) msg += '<div class="caveat">Pick a team and channel to post to Teams.</div>';
         else if (!teamsText) msg += '<div class="caveat">Teams preview is empty — nothing to post.</div>';
