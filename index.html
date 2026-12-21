@@ -264,6 +264,15 @@
   .awdays { font-size:11.5px; font-weight:700; border-radius:999px; padding:2px 9px; white-space:nowrap; background:var(--secondary); color:var(--muted); border:1px solid var(--line); }
   .awdays.amber { background:var(--hedge-bg); color:var(--hedge); border-color:var(--hedge-line); }
   .awdays.red { background:var(--danger-bg); color:var(--danger); border-color:var(--danger-line); }
+  .sgwrap { display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start; }
+  .sgpaper { flex:999 1 460px; min-width:0; background:#fff; border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow-md); overflow:hidden; min-height:200px; }
+  .sgpaper iframe { display:block; width:100%; height:78vh; min-height:520px; border:0; }
+  .sgside { flex:1 1 230px; display:flex; flex-direction:column; gap:9px; font-size:13px; }
+  .sgside .nm { font-size:16px; font-weight:600; color:var(--ink); }
+  .sgside .sm { font-size:12px; color:var(--muted); }
+  .sgside a.sgbtn, .sgside button.sgbtn { display:block; text-align:center; font:inherit; font-size:13px; font-weight:600; padding:10px 13px; border-radius:9px; border:1px solid var(--line); background:#fff; color:var(--ink); text-decoration:none; cursor:pointer; }
+  .sgside a.sgbtn.dark { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .sgok { display:inline-block; font-size:11.5px; font-weight:600; padding:3px 10px; border-radius:999px; color:var(--yes); background:var(--yes-bg); border:1px solid var(--yes-line); white-space:nowrap; }
   .awh { font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin:18px 0 8px; }
   @media (max-width:720px){ .awrow { grid-template-columns:1fr; } .awrow .acts { justify-content:flex-start; } }
   .ldnote { font-size:13px; color:var(--hedge); background:var(--hedge-bg); border:1px solid var(--hedge-line); border-radius:9px; padding:8px 11px; margin:10px 0; }
@@ -652,7 +661,23 @@
   <div id="view-leaddesk" class="hide">
     <p class="sub">Qualified leads → generate the Client Service Agreement.
       <span class="muted" style="font-size:12px">· loaded live from HubSpot; sent as you via DocuSign.</span></p>
-    <div class="ldtabs" id="ldTabs"><button type="button" class="on" id="ldTabQ" onclick="LD.tab('q')">Needs a CSA</button><button type="button" id="ldTabW" onclick="LD.tab('w')">Waiting on signature</button></div>
+    <div class="ldtabs" id="ldTabs"><button type="button" class="on" id="ldTabQ" onclick="LD.tab('q')">Needs a CSA</button><button type="button" id="ldTabW" onclick="LD.tab('w')">Waiting on signature</button><button type="button" id="ldTabS" class="hide" onclick="LD.tab('s')">Signed <span class="newtag">Beta</span></button></div>
+    <div id="ldSigned" class="hide">
+      <div id="sgListWrap">
+        <div class="ldbar"><h2>Signed</h2><span class="ldcount" id="sgCount"></span>
+          <input type="text" class="ldsearch" id="sgSearch" placeholder="Search client, signer, CSM…" aria-label="Search signed CSAs" />
+          <select id="sgMarket" aria-label="Market" style="width:auto;padding:8px 10px;border:1.5px solid var(--line);border-radius:8px;background:#fff;font-size:13.5px"><option value="">All markets</option></select></div>
+        <p class="muted" style="font-size:12px;margin:-6px 0 12px" id="sgNote"></p>
+        <div id="sgList"></div>
+      </div>
+      <div id="sgDoc" class="hide">
+        <button type="button" class="toggle" style="margin:0 0 14px" onclick="LD.signedBack()">← Back to Signed</button>
+        <div class="sgwrap">
+          <div class="sgpaper" id="sgPaper"></div>
+          <div class="sgside" id="sgSide"></div>
+        </div>
+      </div>
+    </div>
     <div id="ldAwait" class="hide">
       <div class="ldbar"><h2>Waiting on signature</h2><span class="ldcount" id="awCount"></span>
         <span class="muted" style="font-size:12px">Every CSA that's out, whoever sent it. Drops off once signed (it files itself into Viv, emails the CSM and moves the deal to Closed Won).</span></div>
@@ -2479,9 +2504,64 @@
     }
     // ---- Waiting on signature ----
     let AW=[], tabNow='q';
-    function tab(t){ tabNow=t; $('ldTabQ').classList.toggle('on',t==='q'); $('ldTabW').classList.toggle('on',t==='w');
-      $('ldAwait').classList.toggle('hide',t!=='w'); $('ldQueue').classList.toggle('hide',t!=='q'); $('ldDetail').classList.add('hide');
-      if(t==='w') loadAwait(); }
+    function tab(t){ if(t==='s'&&!BETA_SIGNED) t='q';
+      tabNow=t; $('ldTabQ').classList.toggle('on',t==='q'); $('ldTabW').classList.toggle('on',t==='w'); $('ldTabS').classList.toggle('on',t==='s');
+      $('ldAwait').classList.toggle('hide',t!=='w'); $('ldQueue').classList.toggle('hide',t!=='q'); $('ldSigned').classList.toggle('hide',t!=='s'); $('ldDetail').classList.add('hide');
+      if(t==='w') loadAwait(); if(t==='s'){ signedBack(); loadSigned(); } }
+    // ---- Signed (beta): every signed CSA, with the signed PDF, without opening DocuSign ----
+    // Shown only after opening the page once with ?beta=signed (turn off with ?beta=off).
+    const BETA_SIGNED=(()=>{ try{ const q=new URLSearchParams(location.search).get('beta');
+      if(q==='signed') localStorage.setItem('ld_beta_signed','1'); if(q==='off') localStorage.removeItem('ld_beta_signed');
+      return localStorage.getItem('ld_beta_signed')==='1'; }catch(e){ return false; } })();
+    let SG=[], sgLoaded=false, sgUrl=null, sgWired=false;
+    const sgDate=iso=>iso?new Date(iso).toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'2-digit'}):'';
+    async function loadSigned(force){
+      if(!sgWired){ $('sgSearch').addEventListener('input',renderSigned); $('sgMarket').addEventListener('change',renderSigned); sgWired=true; }
+      if(sgLoaded&&!force){ renderSigned(); return; }
+      $('sgList').innerHTML='<div class="muted" style="padding:12px">Loading signed CSAs from DocuSign…</div>'; $('sgCount').textContent=''; $('sgNote').textContent='';
+      try{ const r=await _authFetch(HS_BASE+'/csasigned?days=180&sid='+encodeURIComponent(hsSid())); const j=await r.json().catch(()=>({}));
+        if(j.error==='docusign_not_connected'){ $('sgList').innerHTML='<div class="ldnote">Connect DocuSign (top-right) to load signed CSAs, then open this tab again.</div>'; return; }
+        if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+        SG=j.items||[]; sgLoaded=true;
+        const mk=[...new Set(SG.map(x=>x.market).filter(Boolean))].sort();
+        $('sgMarket').innerHTML='<option value="">All markets</option>'+mk.map(m=>'<option>'+awEsc(m)+'</option>').join('');
+        $('sgNote').textContent='Signed in the last '+(j.days||180)+' days, as seen by the DocuSign login connected here'+(j.viewer?' ('+j.viewer+')':'')+'. Read-only.'; }
+      catch(e){ $('sgList').innerHTML='<div class="ldnote">Could not load: '+awEsc(e.message)+'</div>'; return; }
+      renderSigned(); }
+    function renderSigned(){
+      const q=$('sgSearch').value.trim().toLowerCase(), mk=$('sgMarket').value;
+      const rows=SG.filter(r=>(!mk||r.market===mk)&&(!q||[r.client,r.signerName,r.csm,r.sentBy,r.signerEmail].join(' ').toLowerCase().includes(q)));
+      $('sgCount').textContent=rows.length+' signed';
+      $('sgList').innerHTML=rows.length?rows.map(r=>`<div class="awrow">
+          <div><div class="nm">${awEsc(r.client)}</div><div class="sm">${[r.market?awEsc(r.market):'',r.csm?'CSM: '+awEsc(r.csm):''].filter(Boolean).join(' · ')}</div></div>
+          <div><div>Signed by <b>${awEsc(r.signerName||'')}</b>${r.relationship?' ('+awEsc(r.relationship)+')':''}</div><div class="sm">${awEsc(r.signerEmail||'')}</div></div>
+          <div><div>Signed ${sgDate(r.signedAt)}</div><div class="sm">Sent by ${awEsc(r.sentBy||'?')}${r.sentAt?' · '+sgDate(r.sentAt):''}</div></div>
+          <div class="acts">${(r.filed==='filed'||r.filed==='duplicate')?'<span class="sgok">✓ In Viv</span>':''}
+            <button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedView('${awEsc(r.envelopeId)}')">View signed CSA</button></div></div>`).join('')
+        :'<div class="muted" style="padding:12px">'+(SG.length?'No signed CSA matches that search.':'No signed CSAs found.')+'</div>'; }
+    function signedBack(){ if(sgUrl){ try{ URL.revokeObjectURL(sgUrl); }catch(e){} sgUrl=null; }
+      $('sgPaper').innerHTML=''; $('sgDoc').classList.add('hide'); $('sgListWrap').classList.remove('hide'); }
+    async function signedView(id){ const r0=SG.find(x=>x.envelopeId===id); if(!r0) return;
+      $('sgListWrap').classList.add('hide'); $('sgDoc').classList.remove('hide'); window.scrollTo(0,0);
+      $('sgPaper').innerHTML='<div class="muted" style="padding:22px">Loading the signed CSA…</div>';
+      const filed=r0.filed==='filed'||r0.filed==='duplicate';
+      const side=dl=>`<div class="nm">${awEsc(r0.client)}</div>
+        <div class="sm">${[r0.market?awEsc(r0.market):'',r0.csm?'CSM: '+awEsc(r0.csm):''].filter(Boolean).join(' · ')}</div>
+        <div><span class="sgok">Signed ${sgDate(r0.signedAt)}</span></div>
+        ${dl?`<a class="sgbtn dark" href="${dl}" download="${awEsc(r0.client)} - signed CSA.pdf">Download PDF</a>`:''}
+        ${r0.vivCid?`<a class="sgbtn" href="https://tribute.mavencare.com/client/${awEsc(r0.vivCid)}/documents/documentation" target="_blank" rel="noopener">Open client in Viv</a>`:''}
+        <div style="border-top:1px solid var(--line);padding-top:9px;margin-top:3px"><div style="font-weight:600;margin-bottom:3px">History</div>
+          <div class="sm">Sent by ${awEsc(r0.sentBy||'?')}${r0.sentAt?' · '+sgDate(r0.sentAt):''}</div>
+          <div class="sm">Signed by ${awEsc(r0.signerName||'')}${r0.relationship?' ('+awEsc(r0.relationship)+')':''} · ${sgDate(r0.signedAt)}</div>
+          <div class="sm">${awEsc(r0.signerEmail||'')}</div>
+          <div class="sm">${filed?'Filed into Viv':'Not matched to a Viv client by the auto-file'}</div></div>`;
+      $('sgSide').innerHTML=side(null);
+      try{ const r=await _authFetch(HS_BASE+'/csasigneddoc?envelopeId='+encodeURIComponent(id)+'&sid='+encodeURIComponent(hsSid()));
+        if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.error==='docusign_not_connected'?'Connect DocuSign (top-right) first.':j.error==='no_access'?'The DocuSign login connected here cannot open this one.':(j.error||('HTTP '+r.status))); }
+        const blob=await r.blob(); if(sgUrl){ try{ URL.revokeObjectURL(sgUrl); }catch(e){} }
+        sgUrl=URL.createObjectURL(new Blob([blob],{type:'application/pdf'}));
+        $('sgPaper').innerHTML='<iframe title="Signed Client Service Agreement" src="'+sgUrl+'"></iframe>'; $('sgSide').innerHTML=side(sgUrl); }
+      catch(e){ $('sgPaper').innerHTML='<div class="ldnote" style="margin:18px">Could not open the signed CSA: '+awEsc(e.message)+'</div>'; } }
     const awEsc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     const awDate=iso=>iso?new Date(iso).toLocaleDateString('en-US',{month:'numeric',day:'numeric'}):'';
     function awClient(r){ if(r.clientName) return r.clientName; const m=/^(.*?)\s+[\u2013\u2014-]\s+Tribute/i.exec(r.subject||''); return (m?m[1]:(r.signerName||r.subject||'CSA')).trim(); }
@@ -2541,6 +2621,7 @@
         alert(msg); }
       catch(e){ btn.disabled=false; btn.textContent='Remind'; alert(e.message); } }
     async function init(){
+      if(BETA_SIGNED) $('ldTabS').classList.remove('hide');
       loadAwaitCount();
       if(!listenerAttached){ $('ldSearch').addEventListener('input', e=>renderList(e.target.value)); listenerAttached=true; }
       $('ldDetail').classList.add('hide'); tab(tabNow);
@@ -2554,7 +2635,7 @@
     }
     async function loadAwaitCount(){ try{ const r=await _authFetch(HS_BASE+'/csaawaiting'); if(!r.ok) return; const j=await r.json(); AW=j.items||[];
       const n=AW.filter(x=>x.status==='sent'||x.status==='opened').length; $('ldTabW').textContent='Waiting on signature'+(n?' ('+n+')':''); }catch(e){} }
-    return {init, tab, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
+    return {init, tab, signedView, signedBack, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
   })();
 </script>
 </body>
