@@ -272,6 +272,12 @@
   .sgside .sm { font-size:12px; color:var(--muted); }
   .sgside a.sgbtn, .sgside button.sgbtn { display:block; text-align:center; font:inherit; font-size:13px; font-weight:600; padding:10px 13px; border-radius:9px; border:1px solid var(--line); background:#fff; color:var(--ink); text-decoration:none; cursor:pointer; }
   .sgside a.sgbtn.dark { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .sgpick { grid-column:1 / -1; border-top:1px solid var(--line2); margin-top:6px; padding-top:10px; }
+  .sgpick label { display:block; font-size:12.5px; font-weight:600; margin-bottom:5px; }
+  .sgpick input { width:100%; max-width:340px; background:#fff; border:1.5px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13.5px; margin-bottom:8px; }
+  .sgpickopt { display:flex; gap:10px; align-items:baseline; width:100%; max-width:460px; text-align:left; font:inherit; font-size:13px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:8px 12px; margin-bottom:4px; cursor:pointer; color:var(--ink); }
+  .sgpickopt:hover { border-color:var(--brand); background:var(--brand-bg); }
+  .sgpickopt span { font-size:12px; color:var(--muted); }
   .sgok.sgamber { color:var(--hedge); background:var(--hedge-bg); border-color:var(--hedge-line); }
   .sgok.sgred { color:var(--danger); background:var(--danger-bg); border-color:var(--danger-line); }
   .sgok.sggrey { color:var(--muted); background:var(--secondary); border-color:var(--line); }
@@ -2540,7 +2546,8 @@
         no_client:['grey','Client not found in Viv','Could not find a Viv client that matches this agreement.'],
         ambiguous:['grey','More than one match in Viv','More than one Viv client matches this name, so it was not checked.'],
         error:['grey','Could not check Viv','The check failed. It will try again next time.']};
-      return M[v.status]||['grey','Checking Viv…','Looking for a Client Service Agreement on this client in Viv.']; }
+      const b=M[v.status]||['grey','Checking Viv…','Looking for a Client Service Agreement on this client in Viv.'];
+      return v.manual?[b[0],b[1],b[2]+' Client picked by hand'+(v.linkedBy?' by '+v.linkedBy:'')+'.']:b; }
     function sgBadge(r){ const b=sgViv(r); return '<span class="sgok sg'+b[0]+'" title="'+awEsc(b[2])+'">'+b[1]+'</span>'; }
     // Work through the CSAs that were not auto-filed, a few at a time, and fill in what Viv has.
     let sgScanning=false;
@@ -2555,8 +2562,32 @@
             row.viv=sc; if(sc.cid&&!row.vivCid) row.vivCid=sc.cid; if(sc.client) row.client=sc.client; if(sc.market&&!row.market) row.market=sc.market; if(sc.csm&&!row.csm) row.csm=sc.csm; });
           const cur=$('sgMarket').value, mk=[...new Set(SG.map(x=>x.market).filter(Boolean))].sort();
           $('sgMarket').innerHTML='<option value="">All markets</option>'+mk.map(m=>'<option'+(m===cur?' selected':'')+'>'+awEsc(m)+'</option>').join('');
-          if($('sgDoc').classList.contains('hide')) renderSigned(); } }
+          if($('sgDoc').classList.contains('hide')&&!sgPick) renderSigned(); } }
       finally{ sgScanning=false; } }
+    // Pick the Viv client by hand when the check could not place the CSA (or picked wrong).
+    let sgPick='', sgPickT=null, sgPickN=0;
+    function sgCanPick(r){ const v=r.viv||{}; return v.status==='no_client'||v.status==='ambiguous'||!!v.manual; }
+    function signedPick(id){ sgPick=(sgPick===id?'':id); renderSigned(); if(!sgPick) return;
+      const r0=SG.find(x=>x.envelopeId===sgPick), inp=$('sgPickQ'); if(!inp) return;
+      inp.value=(r0&&!(r0.viv&&r0.viv.manual)?String(r0.client||'').replace(/^[A-Za-z]\.\s*/,'').split(/\s+/).pop():'')||'';
+      inp.addEventListener('input',()=>{ clearTimeout(sgPickT); sgPickT=setTimeout(sgPickSearch,300); });
+      inp.focus(); sgPickSearch(); }
+    async function sgPickSearch(){ const inp=$('sgPickQ'), box=$('sgPickRes'); if(!inp||!box) return;
+      const q=inp.value.trim(), n=++sgPickN; if(q.length<2){ box.textContent='Type at least 2 letters.'; return; }
+      box.textContent='Searching Viv…';
+      try{ const r=await _authFetch(HS_BASE+'/csasignedclients?q='+encodeURIComponent(q)); const j=await r.json().catch(()=>({}));
+        if(n!==sgPickN||!$('sgPickRes')) return; if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+        const cs=j.clients||[];
+        box.innerHTML=cs.length?cs.map(c=>`<button type="button" class="sgpickopt" onclick="LD.signedLink('${awEsc(sgPick)}','${awEsc(c.id)}',this)"><b>${awEsc(c.name)}</b><span>${[c.city,c.status].filter(Boolean).map(awEsc).join(' · ')}</span></button>`).join('')
+          :'No Viv client matches “'+awEsc(q)+'”.'; }
+      catch(e){ if(n===sgPickN&&$('sgPickRes')) box.textContent='Could not search Viv: '+e.message; } }
+    async function signedLink(id,cid,btn){ const row=SG.find(x=>x.envelopeId===id), box=$('sgPickRes'); if(!row) return;
+      if(btn) btn.disabled=true; if(box) box.querySelectorAll('button').forEach(b=>b.disabled=true);
+      try{ const r=await _authFetch(HS_BASE+'/csasignedlink?sid='+encodeURIComponent(hsSid()),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({envelopeId:id,cid})});
+        const j=await r.json().catch(()=>({})); if(!r.ok||!j.result) throw new Error(j.error||('HTTP '+r.status));
+        const sc=j.result; row.viv=sc; row.vivCid=sc.cid||cid; if(sc.client) row.client=sc.client; row.market=sc.market||row.market; row.csm=sc.csm||row.csm;
+        sgPick=''; renderSigned(); }
+      catch(e){ if(box){ box.querySelectorAll('button').forEach(b=>b.disabled=false); box.insertAdjacentHTML('afterbegin','<div style="color:var(--danger);font-weight:600">Could not save: '+awEsc(e.message)+'</div>'); } } }
     function renderSigned(){
       const q=$('sgSearch').value.trim().toLowerCase(), mk=$('sgMarket').value;
       const rows=SG.filter(r=>(!mk||r.market===mk)&&(!q||[r.client,r.signerName,r.csm,r.sentBy,r.signerEmail].join(' ').toLowerCase().includes(q)));
@@ -2565,8 +2596,12 @@
           <div><div class="nm">${awEsc(r.client)}</div><div class="sm">${[r.market?awEsc(r.market):'',r.csm?'CSM: '+awEsc(r.csm):''].filter(Boolean).join(' · ')}</div></div>
           <div><div>Signed by <b>${awEsc(r.signerName||'')}</b>${r.relationship?' ('+awEsc(r.relationship)+')':''}</div><div class="sm">${awEsc(r.signerEmail||'')}</div></div>
           <div><div>Signed ${sgDate(r.signedAt)}</div><div class="sm">Sent by ${awEsc(r.sentBy||'?')}${r.sentAt?' · '+sgDate(r.sentAt):''}</div></div>
-          <div class="acts">${sgBadge(r)}
-            <button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedView('${awEsc(r.envelopeId)}')">View signed CSA</button></div></div>`).join('')
+          <div class="acts">${sgBadge(r)}${sgCanPick(r)?`<button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedPick('${awEsc(r.envelopeId)}')">${r.viv&&r.viv.manual?'Change client':'Pick client'}</button>`:''}
+            <button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedView('${awEsc(r.envelopeId)}')">View signed CSA</button></div>
+          ${sgPick===r.envelopeId?`<div class="sgpick"><label for="sgPickQ">Which Viv client is this agreement for?</label>
+            <input type="text" id="sgPickQ" placeholder="Type a name…" autocomplete="off" />
+            <div id="sgPickRes" class="sm">Type at least 2 letters.</div>
+            <button type="button" class="toggle" style="margin:6px 0 0;padding:4px 11px;font-size:12px" onclick="LD.signedPick('')">Cancel</button></div>`:''}</div>`).join('')
         :'<div class="muted" style="padding:12px">'+(SG.length?'No signed CSA matches that search.':'No signed CSAs found.')+'</div>'; }
     function signedBack(){ if(sgUrl){ try{ URL.revokeObjectURL(sgUrl); }catch(e){} sgUrl=null; }
       $('sgPaper').innerHTML=''; $('sgDoc').classList.add('hide'); $('sgListWrap').classList.remove('hide'); }
@@ -2663,7 +2698,7 @@
     }
     async function loadAwaitCount(){ try{ const r=await _authFetch(HS_BASE+'/csaawaiting'); if(!r.ok) return; const j=await r.json(); AW=j.items||[];
       const n=AW.filter(x=>x.status==='sent'||x.status==='opened').length; $('ldTabW').textContent='Waiting on signature'+(n?' ('+n+')':''); }catch(e){} }
-    return {init, tab, signedView, signedBack, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
+    return {init, tab, signedView, signedBack, signedPick, signedLink, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
   })();
 </script>
 </body>
