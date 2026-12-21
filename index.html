@@ -2534,7 +2534,7 @@
         SG=j.items||[]; sgLoaded=true;
         const mk=[...new Set(SG.map(x=>x.market).filter(Boolean))].sort();
         $('sgMarket').innerHTML='<option value="">All markets</option>'+mk.map(m=>'<option>'+awEsc(m)+'</option>').join('');
-        $('sgNote').textContent='Signed in the last '+(j.days||180)+' days, as seen by the DocuSign login connected here'+(j.viewer?' ('+j.viewer+')':'')+'. Read-only.'; }
+        $('sgNote').textContent='Signed in the last '+(j.days||180)+' days, as seen by the DocuSign login connected here'+(j.viewer?' ('+j.viewer+')':'')+'. Nothing changes in Viv unless you click File.'; }
       catch(e){ $('sgList').innerHTML='<div class="ldnote">Could not load: '+awEsc(e.message)+'</div>'; return; }
       renderSigned(); scanSigned(); }
     // Where the CSA stands in Viv: auto-filed by us, or what a check of the client's documents found.
@@ -2547,7 +2547,11 @@
         ambiguous:['grey','More than one match in Viv','More than one Viv client matches this name, so it was not checked.'],
         error:['grey','Could not check Viv','The check failed. It will try again next time.']};
       const b=M[v.status]||['grey','Checking Viv…','Looking for a Client Service Agreement on this client in Viv.'];
-      return v.manual?[b[0],b[1],b[2]+' Client picked by hand'+(v.linkedBy?' by '+v.linkedBy:'')+'.']:b; }
+      let t=b[2];
+      if(v.filedBy) t='Filed into the client\'s documents from Lead Desk'+(d?' on '+d:'')+' by '+v.filedBy+'.';
+      else if(v.docManual) t='“'+(v.docName||'A document')+'”'+(d?' (added '+d+')':'')+' was marked as the CSA'+(v.docPickedBy?' by '+v.docPickedBy:'')+'.';
+      if(v.manual) t+=' Client picked by hand'+(v.linkedBy?' by '+v.linkedBy:'')+'.';
+      return [b[0],b[1],t]; }
     function sgBadge(r){ const b=sgViv(r); return '<span class="sgok sg'+b[0]+'" title="'+awEsc(b[2])+'">'+b[1]+'</span>'; }
     // Work through the CSAs that were not auto-filed, a few at a time, and fill in what Viv has.
     let sgScanning=false;
@@ -2562,12 +2566,12 @@
             row.viv=sc; if(sc.cid&&!row.vivCid) row.vivCid=sc.cid; if(sc.client) row.client=sc.client; if(sc.market&&!row.market) row.market=sc.market; if(sc.csm&&!row.csm) row.csm=sc.csm; });
           const cur=$('sgMarket').value, mk=[...new Set(SG.map(x=>x.market).filter(Boolean))].sort();
           $('sgMarket').innerHTML='<option value="">All markets</option>'+mk.map(m=>'<option'+(m===cur?' selected':'')+'>'+awEsc(m)+'</option>').join('');
-          if($('sgDoc').classList.contains('hide')&&!sgPick) renderSigned(); } }
+          if($('sgDoc').classList.contains('hide')&&!sgPick&&!sgDocFor) renderSigned(); } }
       finally{ sgScanning=false; } }
     // Pick the Viv client by hand when the check could not place the CSA (or picked wrong).
     let sgPick='', sgPickT=null, sgPickN=0;
     function sgCanPick(r){ const v=r.viv||{}; return v.status==='no_client'||v.status==='ambiguous'||!!v.manual; }
-    function signedPick(id){ sgPick=(sgPick===id?'':id); renderSigned(); if(!sgPick) return;
+    function signedPick(id){ sgPick=(sgPick===id?'':id); sgDocFor=''; renderSigned(); if(!sgPick) return;
       const r0=SG.find(x=>x.envelopeId===sgPick), inp=$('sgPickQ'); if(!inp) return;
       inp.value=(r0&&!(r0.viv&&r0.viv.manual)?String(r0.client||'').replace(/^[A-Za-z]\.\s*/,'').split(/\s+/).pop():'')||'';
       inp.addEventListener('input',()=>{ clearTimeout(sgPickT); sgPickT=setTimeout(sgPickSearch,300); });
@@ -2588,6 +2592,34 @@
         const sc=j.result; row.viv=sc; row.vivCid=sc.cid||cid; if(sc.client) row.client=sc.client; row.market=sc.market||row.market; row.csm=sc.csm||row.csm;
         sgPick=''; renderSigned(); }
       catch(e){ if(box){ box.querySelectorAll('button').forEach(b=>b.disabled=false); box.insertAdjacentHTML('afterbegin','<div style="color:var(--danger);font-weight:600">Could not save: '+awEsc(e.message)+'</div>'); } } }
+    // The client is known but no CSA was found: pick which of their Viv documents is the CSA, or file the signed copy.
+    let sgDocFor='';
+    function sgCanDoc(r){ const v=r.viv||{}; return v.status==='none'||v.status==='older'||!!v.docManual; }
+    function sgApply(row,sc){ row.viv=sc; if(sc.cid) row.vivCid=sc.cid; if(sc.client) row.client=sc.client; if(sc.market) row.market=sc.market; if(sc.csm) row.csm=sc.csm; }
+    async function signedDocs(id){ sgDocFor=(sgDocFor===id?'':id); sgPick=''; renderSigned(); if(!sgDocFor) return;
+      const row=SG.find(x=>x.envelopeId===id), box=$('sgDocBox'); if(!row||!box) return;
+      try{ const r=await _authFetch(HS_BASE+'/csasigneddocs?envelopeId='+encodeURIComponent(id)); const j=await r.json().catch(()=>({}));
+        if(sgDocFor!==id||!$('sgDocBox')) return; if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+        const ds=j.docs||[];
+        if(!ds.length){ box.textContent='This client has no documents in Viv.'; return; }
+        box.innerHTML='<select id="sgDocSel" style="width:100%;max-width:520px;padding:8px 10px;border:1.5px solid var(--line);border-radius:8px;background:#fff;font-size:13.5px"><option value="">Choose a document ('+ds.length+')…</option>'
+          +ds.map(d=>'<option value="'+awEsc(d.id)+'"'+(row.viv&&row.viv.docManual&&row.viv.docId===d.id?' selected':'')+'>'+awEsc([d.name||'Untitled',d.type,sgDate(d.createdAt)].filter(Boolean).join(' · '))+'</option>').join('')+'</select>'
+          +'<div style="margin-top:6px"><button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedPickDoc(\''+awEsc(id)+'\',this)">This is the CSA</button>'
+          +(row.viv&&row.viv.docManual?' <button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedPickDoc(\''+awEsc(id)+'\',this,true)">Undo</button>':'')+'</div>'; }
+      catch(e){ if(sgDocFor===id&&$('sgDocBox')) box.textContent='Could not load the documents: '+e.message; } }
+    async function sgDocPost(path,body,btn,busy){ const msg=$('sgDocMsg'), was=btn.textContent; btn.disabled=true; btn.textContent=busy; if(msg) msg.textContent='';
+      try{ const r=await _authFetch(HS_BASE+path+'?sid='+encodeURIComponent(hsSid()),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        const j=await r.json().catch(()=>({})); if(!r.ok||!j.result) throw new Error(j.error==='docusign_not_connected'?'Connect DocuSign (top-right) first.':(j.detail||j.error||('HTTP '+r.status)));
+        return j; }
+      catch(e){ btn.disabled=false; btn.textContent=was; if(msg) msg.innerHTML='<span style="color:var(--danger);font-weight:600">Could not do that: '+awEsc(e.message)+'</span>'; return null; } }
+    async function signedPickDoc(id,btn,undo){ const row=SG.find(x=>x.envelopeId===id), sel=$('sgDocSel'); if(!row) return;
+      const docId=undo?'':(sel?sel.value:''); if(!undo&&!docId){ const m=$('sgDocMsg'); if(m) m.textContent='Choose a document first.'; return; }
+      const j=await sgDocPost('/csasignedpickdoc',{envelopeId:id,docId},btn,'Saving…'); if(!j) return;
+      sgApply(row,j.result); sgDocFor=''; renderSigned(); }
+    async function signedFile(id,btn){ const row=SG.find(x=>x.envelopeId===id); if(!row) return;
+      if(!confirm('File the signed CSA into '+row.client+'\'s documents in Viv?\n\nIt is added as a Client Service Agreement, the same way the automatic filing does it.')) return;
+      const j=await sgDocPost('/csasignedfile',{envelopeId:id},btn,'Filing…'); if(!j) return;
+      sgApply(row,j.result); sgDocFor=''; renderSigned(); }
     function renderSigned(){
       const q=$('sgSearch').value.trim().toLowerCase(), mk=$('sgMarket').value;
       const rows=SG.filter(r=>(!mk||r.market===mk)&&(!q||[r.client,r.signerName,r.csm,r.sentBy,r.signerEmail].join(' ').toLowerCase().includes(q)));
@@ -2596,12 +2628,18 @@
           <div><div class="nm">${awEsc(r.client)}</div><div class="sm">${[r.market?awEsc(r.market):'',r.csm?'CSM: '+awEsc(r.csm):''].filter(Boolean).join(' · ')}</div></div>
           <div><div>Signed by <b>${awEsc(r.signerName||'')}</b>${r.relationship?' ('+awEsc(r.relationship)+')':''}</div><div class="sm">${awEsc(r.signerEmail||'')}</div></div>
           <div><div>Signed ${sgDate(r.signedAt)}</div><div class="sm">Sent by ${awEsc(r.sentBy||'?')}${r.sentAt?' · '+sgDate(r.sentAt):''}</div></div>
-          <div class="acts">${sgBadge(r)}${sgCanPick(r)?`<button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedPick('${awEsc(r.envelopeId)}')">${r.viv&&r.viv.manual?'Change client':'Pick client'}</button>`:''}
+          <div class="acts">${sgBadge(r)}${sgCanPick(r)?`<button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedPick('${awEsc(r.envelopeId)}')">${r.viv&&r.viv.manual?'Change client':'Pick client'}</button>`:''}${sgCanDoc(r)?`<button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedDocs('${awEsc(r.envelopeId)}')">${r.viv.docManual?'Change document':'Find or file'}</button>`:''}
             <button type="button" class="toggle" style="margin:0;padding:6px 12px;font-size:12.5px" onclick="LD.signedView('${awEsc(r.envelopeId)}')">View signed CSA</button></div>
           ${sgPick===r.envelopeId?`<div class="sgpick"><label for="sgPickQ">Which Viv client is this agreement for?</label>
             <input type="text" id="sgPickQ" placeholder="Type a name…" autocomplete="off" />
             <div id="sgPickRes" class="sm">Type at least 2 letters.</div>
-            <button type="button" class="toggle" style="margin:6px 0 0;padding:4px 11px;font-size:12px" onclick="LD.signedPick('')">Cancel</button></div>`:''}</div>`).join('')
+            <button type="button" class="toggle" style="margin:6px 0 0;padding:4px 11px;font-size:12px" onclick="LD.signedPick('')">Cancel</button></div>`:''}
+          ${sgDocFor===r.envelopeId?`<div class="sgpick"><label for="sgDocSel">Is the signed CSA already in this client's Viv documents under another name?</label>
+            <div id="sgDocBox" class="sm">Loading this client's documents from Viv…</div>
+            <div style="margin-top:12px;font-size:12.5px;font-weight:600">Not there?</div>
+            <button type="button" class="toggle" id="sgFileBtn" style="margin:5px 0 0;padding:6px 12px;font-size:12.5px" onclick="LD.signedFile('${awEsc(r.envelopeId)}',this)">File the signed CSA into Viv</button>
+            <div id="sgDocMsg" class="sm" style="margin-top:6px"></div>
+            <button type="button" class="toggle" style="margin:8px 0 0;padding:4px 11px;font-size:12px" onclick="LD.signedDocs('')">Close</button></div>`:''}</div>`).join('')
         :'<div class="muted" style="padding:12px">'+(SG.length?'No signed CSA matches that search.':'No signed CSAs found.')+'</div>'; }
     function signedBack(){ if(sgUrl){ try{ URL.revokeObjectURL(sgUrl); }catch(e){} sgUrl=null; }
       $('sgPaper').innerHTML=''; $('sgDoc').classList.add('hide'); $('sgListWrap').classList.remove('hide'); }
@@ -2698,7 +2736,7 @@
     }
     async function loadAwaitCount(){ try{ const r=await _authFetch(HS_BASE+'/csaawaiting'); if(!r.ok) return; const j=await r.json(); AW=j.items||[];
       const n=AW.filter(x=>x.status==='sent'||x.status==='opened').length; $('ldTabW').textContent='Waiting on signature'+(n?' ('+n+')':''); }catch(e){} }
-    return {init, tab, signedView, signedBack, signedPick, signedLink, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
+    return {init, tab, signedView, signedBack, signedPick, signedLink, signedDocs, signedPickDoc, signedFile, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
   })();
 </script>
 </body>
