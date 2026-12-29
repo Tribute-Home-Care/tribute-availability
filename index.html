@@ -455,6 +455,11 @@
         <button type="button" data-v="short">Short-term (these dates)</button>
       </div>
       <div class="muted" id="termnote">A regular schedule. Judged on caregivers' usual weeks.</div>
+      <div id="endWrap" class="hide">
+        <label>End date</label>
+        <input type="date" id="end_date" />
+        <div class="muted">Last day care is needed. Only the dates from start to end are checked (up to 14 days). Blank = the 7 days from the start date.</div>
+      </div>
 
       <label>Schedule</label>
       <div class="seg" id="recurrence">
@@ -1067,6 +1072,7 @@
     const card = document.getElementById('dealCard');
     amountManual = false; levelManual = false; amountOkFor = null; const _b = basisEl(); if (_b) _b.textContent = '';
     { const sd = document.getElementById('start_date'); if (sd) sd.value = todayLocal(); }
+    { const ed = document.getElementById('end_date'); if (ed) ed.value = ''; }
     { const ln = document.getElementById('d_level_basis'); if (ln) ln.textContent = ''; }
     card.querySelectorAll('input[type=text],input[type=date],textarea').forEach(el => { el.value = ''; el.style.borderColor = ''; });
     ['d_lead_taken_by', 'd_deal_owner'].forEach(id => setOwnerVal(id, ''));   // clear hidden owner ids too
@@ -1539,8 +1545,9 @@
   seg('coverage','coverage', syncCoverage);
   seg('day_length','day_length');
   seg('term','term', () => { document.getElementById('termnote').textContent = state.term === 'short'
-    ? 'Checks the actual dates in the 7 days from the start date: who is free, booked or off that day, and the open visits nearby.'
-    : "A regular schedule. Judged on caregivers' usual weeks."; });
+    ? 'Checks the actual dates from the start date to the end date: who is free, booked or off that day, and the open visits nearby.'
+    : "A regular schedule. Judged on caregivers' usual weeks.";
+    document.getElementById('endWrap').classList.toggle('hide', state.term !== 'short'); });
   seg('recurrence','recurrence', () => document.getElementById('daysWrap').classList.toggle('hide', state.recurrence!=='specific'));
   seg('gender','gender');
   seg('driver','driver');
@@ -1690,6 +1697,8 @@
     const go = document.getElementById('go'), out = document.getElementById('out');
     go.disabled = true; go.textContent = 'Checking…';
     try {
+      { const sv = document.getElementById('start_date').value, ev = document.getElementById('end_date').value;
+        if (state.term === 'short' && ev && sv && ev < sv) { out.innerHTML = '<div class="caveat">The end date is before the start date.</div>'; return; } }
       // Resolve coordinates (use the picked suggestion, else geocode the typed text).
       let coords = state.coords;
       if (!coords) { const list = await osmSearch(addrInput.value); if (list[0]) coords = { lat:list[0].lat, lon:list[0].lon }; }
@@ -1701,6 +1710,7 @@
         client_longitude: coords ? coords.lon : undefined,
         start_date: document.getElementById('start_date').value,
         term: state.term === 'short' ? 'short' : undefined,
+        end_date: state.term === 'short' ? (document.getElementById('end_date').value || undefined) : undefined,
         recurrence: state.recurrence,
         days_of_week: state.recurrence==='specific' ? [...state.days] : undefined,
         restrictions: [...state.restrictions],
