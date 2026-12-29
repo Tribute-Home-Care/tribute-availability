@@ -2454,6 +2454,7 @@
           <div class="ldf ldrepf hide"><label>Relationship to client</label><input type="text" id="ldSignerRel" placeholder="e.g. Daughter, POA"></div>
           <div class="ldf"><label><span id="ldEmailLbl">Send to: client email</span> <span style="color:var(--danger)">· verify</span></label><input type="text" id="ldClientEmail" value="${esc(email)}" placeholder="name@email.com"></div>
           <div class="ldf"><label>Start of care date</label><input type="date" id="ldStartDate" value="${sdate}" onchange="LD.refreshBody()"></div>
+          <div class="ldf"><label>Last day of care <span class="muted" style="font-weight:400">(short-term only)</span></label><input type="date" id="ldEndDate" value="" title="Leave blank for ongoing care. For short-term care, the Viv schedule stops after this day."></div>
           <div class="ldf"><label>Email subject</label><input type="text" id="ldSubject" value="${esc(subj)}"></div>
         </div>
         <label>Email message to the client</label>
@@ -2487,13 +2488,15 @@
       if(!cells.length){ $('ldGen').innerHTML='<span style="color:var(--danger)">The grid is empty. Add the visits first.</span>'; return; }
       if(cells.some(v=>!v.livein&&!v.win)){ $('ldGen').innerHTML='<span style="color:var(--danger)">Every visit needs a clock time (for example 9a-1p) before it can be built.</span>'; return; }
       if(!sd){ $('ldGen').innerHTML='<span style="color:var(--danger)">Enter the start of care date first.</span>'; return; }
+      const ed=$('ldEndDate').value||'';
+      if(ed&&ed<sd){ $('ldGen').innerHTML='<span style="color:var(--danger)">The last day of care is before the start date.</span>'; return; }
       if(cells.some(v=>!(Number(rateOf(v,t))>0))){ $('ldGen').innerHTML='<span style="color:var(--danger)">A visit has no rate. Type the rate into the grid first, so the visits are not built at $0.</span>'; return; }
       const lines=DAYS.map((dn,di)=>{ const vs=(parsed.rows[di]||[]).filter(Boolean); return vs.length?dn+': '+vs.map(v=>(v.livein?'Live-in':v.win)+' at $'+rateOf(v,t)+(v.livein?'/day':'/hr')).join(', '):''; }).filter(Boolean);
-      if(!confirm('Build this schedule in Viv for '+d.name+'?\n\n'+lines.join('\n')+'\n\nStarts '+sd+'. Open visits, no caregiver.\nNo CSA is sent. Check the times and rates match the signed agreement.')) return;
+      if(!confirm('Build this schedule in Viv for '+d.name+'?\n\n'+lines.join('\n')+'\n\nStarts '+sd+(ed?', short-term, last day '+ed:', ongoing')+'. Open visits, no caregiver.\nNo CSA is sent. Check the times and rates match the signed agreement.')) return;
       btn.disabled=true; $('ldGen').textContent='Building the schedule in Viv…';
       try{
         const r=await _authFetch(HS_BASE+'/csaschedule',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({dealId:d.id, market:d.market||'', template:t, schedule:{ market:d.market||'', startDate:sd,
+          body:JSON.stringify({dealId:d.id, market:d.market||'', template:t, schedule:{ market:d.market||'', startDate:sd, endDate:ed,
             rows:DAYS.map((dn,di)=>(parsed.rows[di]||[]).filter(Boolean).map(v=>({win:v.win||'', hours:v.hours||0, livein:!!v.livein, set:!!v.set, bad:!!v.bad, rate:rateOf(v,t)}))) }})});
         const j=await r.json().catch(()=>({})); const st=(j.schedule||{}).status||'';
         const say={built:'✅ Schedule built in Viv. Scheduling has been told.', partial:'⚠ Part of the schedule was built. Scheduling has been told what is left.',
@@ -2522,8 +2525,8 @@
       pf['WeeklyTotal']='$'+Math.round(total).toLocaleString();
       pf['ClientName']=clientName;   // client name is now a prefill field, filled from the tool
       if(sendNow){
-        const sd=$('ldStartDate').value, sdTxt=sd?new Date(sd+'T12:00:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'numeric'}):'(none)';
-        const msg='Send the CSA now?\n\nSigner: '+signerName+(isRep&&signerRel?' ('+signerRel+')':'')+'\nEmail: '+clientEmail+'\nClient: '+clientName+'\nStart of care: '+sdTxt+'\nWeekly total: $'+Math.round(total).toLocaleString()+'\n\nIt goes out from DocuSign right away.';
+        const sd=$('ldStartDate').value, ed0=$('ldEndDate').value, sdTxt=sd?new Date(sd+'T12:00:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'numeric'}):'(none)';
+        const msg='Send the CSA now?\n\nSigner: '+signerName+(isRep&&signerRel?' ('+signerRel+')':'')+'\nEmail: '+clientEmail+'\nClient: '+clientName+'\nStart of care: '+sdTxt+(ed0?'\nShort-term, last day: '+new Date(ed0+'T12:00:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'numeric'}):'')+'\nWeekly total: $'+Math.round(total).toLocaleString()+'\n\nIt goes out from DocuSign right away.';
         if(!confirm(msg)) return;
       }
       $('ldGen').textContent=sendNow?'Generating and sending…':'Generating…';
@@ -2531,7 +2534,7 @@
         const r=await _authFetch(HS_BASE+'/csagenerate?sid='+encodeURIComponent(hsSid()),{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({dealId:d.id, market:d.market||'', template:t, clientName, clientEmail, signerName, signerRelationship:signerRel, emailSubject:$('ldSubject').value, emailBlurb:$('ldBody').value, prefill:pf, send:!!sendNow,
             // The grid behind this CSA, so the client's booking sets can be built in Viv at Closed Won.
-            schedule:{ market:d.market||'', startDate:$('ldStartDate').value||d.startDate||'',
+            schedule:{ market:d.market||'', startDate:$('ldStartDate').value||d.startDate||'', endDate:$('ldEndDate').value||'',
               rows:DAYS.map((dn,di)=>(parsed.rows[di]||[]).filter(Boolean).map(v=>({win:v.win||'', hours:v.hours||0, livein:!!v.livein, set:!!v.set, bad:!!v.bad, rate:rateOf(v,t)}))) }})});
         const j=await r.json().catch(()=>({}));
         if(j.error==='docusign_not_connected'){ $('ldGen').innerHTML=j.reason==='expired'?'Your DocuSign login expired. Sign in again in the window that just opened, then click Generate again.':'Connect DocuSign (top-right) first.'; dsWhoami(); dsConnect(); return; }
