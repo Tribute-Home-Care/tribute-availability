@@ -699,7 +699,13 @@
     </div>
     <div id="ldQueue">
       <div class="ldbar"><h2>Qualified — awaiting CSA</h2><span class="ldcount" id="ldCount"></span>
-        <input type="text" class="ldsearch" id="ldSearch" placeholder="Search name / market…" /></div>
+        <input type="text" class="ldsearch" id="ldSearch" placeholder="Search name / market…" />
+        <button type="button" class="toggle" style="margin:0" onclick="LD.retToggle()" title="A client who is already in Viv and is coming back. Sends their CSA without making a new lead.">Returning client</button></div>
+      <div id="ldRet" class="card hide" style="margin-bottom:14px"><div class="sgpick" style="border-top:0;margin-top:0;padding-top:0">
+        <label for="ldRetQ">Returning client: find them in Viv</label>
+        <div class="muted" style="font-size:12.5px;margin-bottom:8px">For a client who is already in Viv and is starting care again. Their CSA goes out from here without a new lead, and the signed copy files to the client you pick.</div>
+        <input type="text" id="ldRetQ" placeholder="Type the client's last name…" autocomplete="off" />
+        <div id="ldRetRes" class="muted" style="font-size:13px"></div></div></div>
       <div id="ldList"></div>
     </div>
     <div id="ldDetail" class="hide"></div>
@@ -2290,6 +2296,39 @@
     const DAYS = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
     const $ = id => document.getElementById(id);
     let cur = 0, parsed = null, listenerAttached = false, showRemoved = false;
+    // Returning client (12/30/2026): a client already in Viv who is coming back has no
+    // open lead, and a new lead would make a second client in Viv. RET is that client,
+    // picked from Viv, shown in the same CSA screen as a lead. It has no deal id.
+    let RET = null, retT = null, retN = 0;
+    const curD = () => RET || DEALS[cur];
+    const MKT_ORDER = ['BOS','MWB','NB','SB','BAL','ANN','BET','CHI'];
+    function mktFromViv(v){ const x=String(v||'').toLowerCase();
+      if(x.includes('chicago')) return 'CHI'; if(x.includes('metro')) return 'MWB'; if(x.includes('north of boston')) return 'NB';
+      if(x.includes('south of boston')) return 'SB'; if(x.includes('boston')) return 'BOS'; if(x.includes('baltimore')) return 'BAL';
+      if(x.includes('annapolis')) return 'ANN'; if(x.includes('bethesda')) return 'BET'; return ''; }
+    function retToggle(){ const box=$('ldRet'), on=box.classList.contains('hide'); box.classList.toggle('hide',!on); if(!on) return;
+      const inp=$('ldRetQ'); if(!inp.dataset.wired){ inp.dataset.wired='1'; inp.addEventListener('input',()=>{ clearTimeout(retT); retT=setTimeout(retSearch,300); }); }
+      inp.focus(); if(inp.value.trim().length>=2) retSearch(); }
+    async function retSearch(){ const q=$('ldRetQ').value.trim(), box=$('ldRetRes'), n=++retN;
+      if(q.length<2){ box.textContent='Type at least 2 letters.'; return; }
+      box.textContent='Searching Viv…';
+      try{ const r=await _authFetch(HS_BASE+'/csasignedclients?q='+encodeURIComponent(q)); const j=await r.json().catch(()=>({}));
+        if(n!==retN) return; if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+        const cs=j.clients||[];
+        box.innerHTML=cs.length?cs.map(c=>`<button type="button" class="sgpickopt" onclick="LD.retPick('${awEsc(c.id)}',this)"><b>${awEsc(c.name)}</b><span>${[c.city,c.status].filter(Boolean).map(awEsc).join(' · ')}</span></button>`).join('')
+          :'No Viv client matches “'+awEsc(q)+'”. If they have never been a client, take them as a new lead instead.'; }
+      catch(e){ if(n===retN) box.textContent='Could not search Viv: '+e.message; } }
+    async function retPick(cid,btn){ const box=$('ldRetRes'); if(btn) btn.disabled=true;
+      try{ const r=await _authFetch(HS_BASE+'/csaclient?cid='+encodeURIComponent(cid)); const j=await r.json().catch(()=>({}));
+        if(!r.ok||!j.client) throw new Error(j.error||('HTTP '+r.status));
+        const c=j.client;
+        open(-1,{ returning:true, id:'', vivCid:c.id, name:c.name, clientName:c.name, market:mktFromViv(c.market), vivMarket:c.market||'', sched:'', hpd:'', level:'', amount:0,
+          clientEmail:c.email||'', startDate:'', csm:c.csm||'', status:c.status||'' });
+        $('ldRet').classList.add('hide'); if(btn) btn.disabled=false; }
+      catch(e){ if(btn) btn.disabled=false; box.insertAdjacentHTML('afterbegin','<div style="color:var(--danger);margin-bottom:6px">Could not open that client: '+awEsc(e.message)+'</div>'); } }
+    // Returning client only: the market picks the CSA template (and its rates) and the phone number in the email.
+    function retMarket(){ const d=curD(); if(!d||!d.returning) return; d.market=$('ldRetMkt').value;
+      if(d.market){ $('ldTmpl').value=pickTemplate(d); renderGrid(); } refreshBody(); }
 
     function rateForHours(t,h){ const c=RATECARD[t]; if(!c||!c.tiers.length) return 0; for(const [lo,hi,r] of c.tiers){ if(h>=lo&&h<=hi) return r; } return c.tiers[c.tiers.length-1][2]; }
     // Special Partner Pricing (through Q3): referrals from Edenwald / Mercy Ridge get a flat
@@ -2394,7 +2433,7 @@
         ${d.stage==='closedwon'?`<span class="ldbadge" style="margin-left:auto;background:var(--yes-bg);color:var(--yes);border-color:var(--yes-line)" title="Already Closed Won — sending a CSA will NOT change its stage">Closed Won</span>`:''}${d.csa?csaBadge(d,i):'<span class="ldbadge">Needs CSA</span>'}<span class="ldarrow">›</span></div>`).join(""); }
     function toggleRemoved(){ showRemoved=!showRemoved; renderList($('ldSearch').value); }
     // Take a lead off the queue (CSA sent some other way / no CSA needed), or put it back (status null).
-    async function mark(status,i){ const d=DEALS[i===undefined?cur:i]; if(!d) return;
+    async function mark(status,i){ const d=i===undefined?curD():DEALS[i]; if(!d||d.returning) return;
       try{
         const r=await _authFetch(HS_BASE+'/csamark',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dealId:d.id,status})});
         const j=await r.json().catch(()=>({})); if(!j.ok) throw new Error(j.error||('HTTP '+r.status));
@@ -2433,7 +2472,7 @@
       if(parsed.unclear||!vs.length||vs.some(v=>v.set)) msgs.push('⚠ Times not fully specified (cells marked “set time” are a duration, not a clock window). Type the times into the grid, or describe them above, e.g. “Fri 8p-8a, Sat 8a-8p and 8p-8a”, and click Apply.');
       $('ldNote').innerHTML=msgs.map(m=>`<div class="ldnote">${m}</div>`).join(""); }
 
-    function open(i){ cur=i; const d=DEALS[i]; const t=pickTemplate(d); parsed=parseSchedule(d.sched,d.hpd);
+    function open(i,ret){ RET=ret||null; if(!RET) cur=i; const d=curD(); const t=pickTemplate(d); parsed=parseSchedule(d.sched,d.hpd);
       const opts=TEMPLATES.map(x=>`<option ${x===t?'selected':''}>${x}</option>`).join("");
       const hpdlbl=({"5":"24h","4":"12–23h","3":"9–11h","2":"5–8h","1":"1–4h"})[d.hpd]||"";
       const clientNm=(d.clientName||d.name||''), email=d.clientEmail||'', sdate=d.startDate||'';
@@ -2441,18 +2480,25 @@
       const esc=s=>String(s||'').replace(/"/g,'&quot;');
       $('ldQueue').classList.add('hide'); $('ldDetail').classList.remove('hide');
       $('ldDetail').innerHTML=`<div class="card lddetail">
-        <div class="dh"><button class="ldback" onclick="LD.close()">← Queue</button><h2>${d.name}</h2>
-          <span class="ldchip mkt" style="margin-left:auto">${MARKET_LABEL[d.market]||d.market}</span></div>
-        <div class="ldfields">
+        <div class="dh"><button class="ldback" onclick="LD.close()">← Queue</button><h2>${d.returning?awEsc(d.name):d.name}</h2>
+          ${d.returning?'<span class="ldchip mkt" style="margin-left:auto">Returning client</span>':`<span class="ldchip mkt" style="margin-left:auto">${MARKET_LABEL[d.market]||d.market}</span>`}</div>
+        ${d.returning?`<div class="ldfields">
+          <div class="ldf"><label>Viv client</label><div class="v">${awEsc(d.name)}${d.status?' · '+awEsc(d.status):''}</div></div>
+          <div class="ldf"><label>CSM in Viv</label><div class="v">${d.csm?awEsc(d.csm):'None set'}</div></div>
+          <div class="ldf"><label>Market <span style="color:var(--danger)">· verify</span></label><select id="ldRetMkt" onchange="LD.retMarket()"><option value="">Choose the market…</option>${MKT_ORDER.map(k=>`<option value="${k}" ${d.market===k?'selected':''}>${MARKET_LABEL[k]}</option>`).join('')}</select></div>
+          <div class="ldf"><label>HubSpot</label><div class="v">No lead is made or moved</div></div>
+        </div>
+        <div class="ldnote">Returning client. When this CSA is signed it files to ${awEsc(d.name)}'s Documents in Viv and ${d.csm?awEsc(d.csm)+' is':'the CSM is'} emailed. The schedule is not built in Viv from here, so let Scheduling know the visits.</div>`
+        :`<div class="ldfields">
           <div class="ldf"><label>Schedule requested (from notes)</label><div class="v">${d.sched||'—'}</div></div>
           <div class="ldf"><label>Est. weekly amount (HubSpot)</label><div class="v">$${(d.amount||0).toLocaleString()}</div></div>
           <div class="ldf"><label>Service level</label><div class="v">${d.level} · ${hpdlbl} per visit</div></div>
           <div class="ldf"><label>Deal stage</label><div class="v">Qualified → <b>Contract Sent</b> on send</div></div>
-        </div>
+        </div>`}
         <label>✨ Specify visit times — plain English, fills the grid</label>
         <div class="ldtimebox"><input type="text" id="ldTimes" value="${esc(d.sched)}">
           <button type="button" class="go" style="width:auto;margin:0;padding:9px 18px;white-space:nowrap" onclick="LD.apply()">Apply</button></div>
-        <label>Template (auto-selected by area — override if needed)</label>
+        <label>Template (${d.returning?'set by the market':'auto-selected by area'} — override if needed)</label>
         <select id="ldTmpl" onchange="LD.grid()">${opts}</select>
         <div class="ldrate" id="ldRate"></div><div id="ldNote"></div><div id="ldGridWrap"></div>
         <h3 style="font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:22px 0 10px">Recipient &amp; email</h3>
@@ -2464,7 +2510,7 @@
           <div class="ldf ldrepf hide"><label>Relationship to client</label><input type="text" id="ldSignerRel" placeholder="e.g. Daughter, POA"></div>
           <div class="ldf"><label><span id="ldEmailLbl">Send to: client email</span> <span style="color:var(--danger)">· verify</span></label><input type="text" id="ldClientEmail" value="${esc(email)}" placeholder="name@email.com"></div>
           <div class="ldf"><label>Start of care date</label><input type="date" id="ldStartDate" value="${sdate}" onchange="LD.refreshBody()"></div>
-          <div class="ldf"><label>Last day of care <span class="muted" style="font-weight:400">(short-term only)</span></label><input type="date" id="ldEndDate" value="" title="Leave blank for ongoing care. For short-term care, the Viv schedule stops after this day."></div>
+          <div class="ldf${d.returning?' hide':''}"><label>Last day of care <span class="muted" style="font-weight:400">(short-term only)</span></label><input type="date" id="ldEndDate" value="" title="Leave blank for ongoing care. For short-term care, the Viv schedule stops after this day."></div>
           <div class="ldf"><label>Email subject</label><input type="text" id="ldSubject" value="${esc(subj)}"></div>
         </div>
         <label>Email message to the client</label>
@@ -2474,20 +2520,20 @@
           <button type="button" class="toggle" style="margin:0" onclick="LD.gen()" title="Creates a draft in your DocuSign to review before sending.">Draft only</button>
           ${d.stage==='closedwon'?`<button type="button" class="toggle" style="margin:0" onclick="LD.buildOnly(this)" title="This client is already Closed Won and their CSA went out another way. Builds the open visits in Viv from the grid above, without sending a CSA.">Build schedule in Viv (no CSA)</button>`:''}
           <button type="button" class="toggle" style="margin:0" onclick="LD.close()">Back to queue</button>
-          <button type="button" class="toggle" style="margin:0" onclick="LD.mark('sent')" title="The CSA already went out another way. Removes this lead from the queue.">Already sent</button>
-          <button type="button" class="toggle" style="margin:0" onclick="LD.mark('dismissed')" title="This lead does not need a CSA. Removes it from the queue.">No CSA needed</button>
+          ${d.returning?'':`<button type="button" class="toggle" style="margin:0" onclick="LD.mark('sent')" title="The CSA already went out another way. Removes this lead from the queue.">Already sent</button>
+          <button type="button" class="toggle" style="margin:0" onclick="LD.mark('dismissed')" title="This lead does not need a CSA. Removes it from the queue.">No CSA needed</button>`}
           <span class="muted" id="ldGen">${d.csa&&d.csa.status==='drafted'?'⚠ A draft was already created'+(d.csa.by?' by '+d.csa.by:'')+(d.csa.at?' on '+new Date(d.csa.at).toLocaleDateString('en-US',{month:'numeric',day:'numeric'}):'')+' and has not been sent. Send or delete it in DocuSign before making another.':(d.csa&&d.csa.status==='sent'?'CSA already sent'+(d.csa.sentAt?' on '+new Date(d.csa.sentAt).toLocaleDateString('en-US',{month:'numeric',day:'numeric'}):''):'Not started')}</span></div>
       </div>`;
       renderGrid(); updateNote(); }
     function signWho(){ const rep=$('ldSignWho').value==='rep';
       document.querySelectorAll('.ldrepf').forEach(e=>e.classList.toggle('hide',!rep));
       $('ldEmailLbl').textContent=rep?'Send to: signer\'s email':'Send to: client email'; if(rep) $('ldSignerName').focus(); }
-    function refreshBody(){ $('ldBody').value = defBody(DEALS[cur], $('ldStartDate').value); }
-    function close(){ $('ldDetail').classList.add('hide'); $('ldQueue').classList.remove('hide'); }
+    function refreshBody(){ $('ldBody').value = defBody(curD(), $('ldStartDate').value); }
+    function close(){ RET=null; $('ldDetail').classList.add('hide'); $('ldQueue').classList.remove('hide'); }
     async function apply(){ const txt=$('ldTimes').value, btn=document.querySelector('.ldtimebox button');
       if(btn){ btn.disabled=true; btn.textContent='Reading…'; }
       try{ parsed=await aiSchedule(txt); }
-      catch(e){ parsed=parseSchedule(txt, DEALS[cur].hpd); parsed.aiNote='Couldn’t reach the AI reader, so this is a basic read. Check every day and edit the grid directly.'; }
+      catch(e){ parsed=parseSchedule(txt, curD().hpd); parsed.aiNote='Couldn’t reach the AI reader, so this is a basic read. Check every day and edit the grid directly.'; }
       if(btn){ btn.disabled=false; btn.textContent='Apply'; }
       renderGrid(); updateNote(); }
     // Closed Won, CSA sent some other way: build the Viv schedule from the grid on screen, no CSA.
@@ -2521,7 +2567,9 @@
       catch(e){ $('ldGen').innerHTML='<span style="color:var(--danger)">Could not build the schedule: '+awEsc(e.message)+'</span>'; }
       btn.disabled=false; }
     async function gen(sendNow){
-      const d=DEALS[cur], t=$('ldTmpl').value;
+      const d=curD(), t=$('ldTmpl').value;
+      if(d.returning&&!d.market){ $('ldGen').innerHTML='<span style="color:var(--danger)">Choose the market first, so the right CSA and rates are used.</span>'; $('ldRetMkt').focus(); return; }
+      if(d.returning&&!parsed.rows.flat().some(Boolean)){ $('ldGen').innerHTML='<span style="color:var(--danger)">The grid is empty. Type the visit times above and press Apply first.</span>'; $('ldTimes').focus(); return; }
       const clientName=$('ldClientName').value.trim(), clientEmail=$('ldClientEmail').value.trim();
       const isRep=$('ldSignWho').value==='rep', signerName=isRep?$('ldSignerName').value.trim():clientName, signerRel=isRep?$('ldSignerRel').value.trim():'';
       if(isRep&&!/\S+\s+\S+/.test(signerName)){ $('ldGen').innerHTML='<span style="color:var(--danger)">Enter the signer\'s full name first.</span>'; $('ldSignerName').focus(); return; }
@@ -2536,15 +2584,16 @@
       pf['ClientName']=clientName;   // client name is now a prefill field, filled from the tool
       if(sendNow){
         const sd=$('ldStartDate').value, ed0=$('ldEndDate').value, sdTxt=sd?new Date(sd+'T12:00:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'numeric'}):'(none)';
-        const msg='Send the CSA now?\n\nSigner: '+signerName+(isRep&&signerRel?' ('+signerRel+')':'')+'\nEmail: '+clientEmail+'\nClient: '+clientName+'\nStart of care: '+sdTxt+(ed0?'\nShort-term, last day: '+new Date(ed0+'T12:00:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'numeric'}):'')+'\nWeekly total: $'+Math.round(total).toLocaleString()+'\n\nIt goes out from DocuSign right away.';
+        const msg='Send the CSA now?\n\n'+(d.returning?'Returning client, no new lead.\nCSA: '+t+'\n':'')+'Signer: '+signerName+(isRep&&signerRel?' ('+signerRel+')':'')+'\nEmail: '+clientEmail+'\nClient: '+clientName+'\nStart of care: '+sdTxt+(ed0?'\nShort-term, last day: '+new Date(ed0+'T12:00:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric',year:'numeric'}):'')+'\nWeekly total: $'+Math.round(total).toLocaleString()+'\n\nIt goes out from DocuSign right away.';
         if(!confirm(msg)) return;
       }
       $('ldGen').textContent=sendNow?'Generating and sending…':'Generating…';
       try{
         const r=await _authFetch(HS_BASE+'/csagenerate?sid='+encodeURIComponent(hsSid()),{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({dealId:d.id, market:d.market||'', template:t, clientName, clientEmail, signerName, signerRelationship:signerRel, emailSubject:$('ldSubject').value, emailBlurb:$('ldBody').value, prefill:pf, send:!!sendNow,
+          body:JSON.stringify({...(d.returning?{vivClientId:d.vivCid}:{dealId:d.id}), market:d.market||'', template:t, clientName, clientEmail, signerName, signerRelationship:signerRel, emailSubject:$('ldSubject').value, emailBlurb:$('ldBody').value, prefill:pf, send:!!sendNow,
             // The grid behind this CSA, so the client's booking sets can be built in Viv at Closed Won.
-            schedule:{ market:d.market||'', startDate:$('ldStartDate').value||d.startDate||'', endDate:$('ldEndDate').value||'',
+            // A returning client has no deal, so no schedule is built from theirs.
+            schedule:d.returning?undefined:{ market:d.market||'', startDate:$('ldStartDate').value||d.startDate||'', endDate:$('ldEndDate').value||'',
               rows:DAYS.map((dn,di)=>(parsed.rows[di]||[]).filter(Boolean).map(v=>({win:v.win||'', hours:v.hours||0, livein:!!v.livein, set:!!v.set, bad:!!v.bad, rate:rateOf(v,t)}))) }})});
         const j=await r.json().catch(()=>({}));
         if(j.error==='docusign_not_connected'){ $('ldGen').innerHTML=j.reason==='expired'?'Your DocuSign login expired. Sign in again in the window that just opened, then click Generate again.':'Connect DocuSign (top-right) first.'; dsWhoami(); dsConnect(); return; }
@@ -2552,9 +2601,9 @@
         if(sendNow&&j.sendFailed){ d.csa={status:'drafted',at:new Date().toISOString(),by:j.sentAs||''};
           $('ldGen').innerHTML='<span style="color:var(--danger)">DocuSign did not send it: '+awEsc(j.sendError||'unknown reason')+'.</span> It was saved as a draft instead.'+(j.envelopeId?(' · <a href="https://app.docusign.com/documents/details/'+j.envelopeId+'" target="_blank" style="color:var(--teal-d);font-weight:700">Open draft in DocuSign →</a>'):''); return; }
         if(sendNow){ d.csa={status:'sent',at:new Date().toISOString(),by:j.sentAs||'',sentAt:new Date().toISOString()};
-          $('ldGen').innerHTML='✅ Sent to <b>'+clientEmail+'</b> from '+(j.sentAs||'your')+' DocuSign.'+(j.advanced?' The deal moved to Contract Sent.':(j.stageKept?' The deal stays at '+j.stageKept+'.':''))+(j.envelopeId?(' · <a href="https://app.docusign.com/documents/details/'+j.envelopeId+'" target="_blank" style="color:var(--teal-d);font-weight:700">View in DocuSign →</a>'):''); return; }
+          $('ldGen').innerHTML='✅ Sent to <b>'+clientEmail+'</b> from '+(j.sentAs||'your')+' DocuSign.'+(d.returning?' It will file to '+awEsc(d.name)+' in Viv once signed. Let Scheduling know the visits.':(j.advanced?' The deal moved to Contract Sent.':(j.stageKept?' The deal stays at '+j.stageKept+'.':'')))+(j.envelopeId?(' · <a href="https://app.docusign.com/documents/details/'+j.envelopeId+'" target="_blank" style="color:var(--teal-d);font-weight:700">View in DocuSign →</a>'):''); return; }
         d.csa={status:'drafted',at:new Date().toISOString(),by:j.sentAs||''};   // stays queued until DocuSign shows it sent
-        $('ldGen').innerHTML='✅ Draft created as <b>'+(j.sentAs||'you')+'</b>. Not sent yet: press Send in DocuSign. The deal moves to Contract Sent once it goes out.'+(j.envelopeId?(' · <a href="https://app.docusign.com/documents/details/'+j.envelopeId+'" target="_blank" style="color:var(--teal-d);font-weight:700">Open draft in DocuSign →</a>'):'')+' <span class="muted">(or DocuSign → Agreements → Drafts)</span>'+(j.reviewUrl?(' · <a href="'+j.reviewUrl+'" target="_blank" class="muted">quick review link (works once, within 5 min)</a>'):'');
+        $('ldGen').innerHTML='✅ Draft created as <b>'+(j.sentAs||'you')+'</b>. Not sent yet: press Send in DocuSign.'+(d.returning?' It will file to '+awEsc(d.name)+' in Viv once signed.':' The deal moves to Contract Sent once it goes out.')+(j.envelopeId?(' · <a href="https://app.docusign.com/documents/details/'+j.envelopeId+'" target="_blank" style="color:var(--teal-d);font-weight:700">Open draft in DocuSign →</a>'):'')+' <span class="muted">(or DocuSign → Agreements → Drafts)</span>'+(j.reviewUrl?(' · <a href="'+j.reviewUrl+'" target="_blank" class="muted">quick review link (works once, within 5 min)</a>'):'');
       }catch(e){ $('ldGen').innerHTML='<span style="color:var(--danger)">'+e.message+'</span>'; }
     }
     // ---- Waiting on signature ----
@@ -2728,7 +2777,7 @@
         const st={sent:'Sent, not opened yet',opened:'Opened'+(r.openedAt?' '+awDate(r.openedAt):''),signed:'✅ Signed '+awDate(r.statusAt),declined:'❌ Declined '+awDate(r.statusAt),voided:'Voided '+awDate(r.statusAt)+(r.voidedReason?': '+awEsc(r.voidedReason):'')}[r.status]||r.status;
         const csm=r.csm?(r.csm==='none'?'No CSM set in Viv':'CSM: '+awEsc(r.csm)):(r.dealId?'Not in Viv yet':'');
         return `<div class="awrow"${isOpen?'':' style="opacity:.7"'}>
-          <div><div class="nm">${awEsc(awClient(r))}</div><div class="sm">${[r.market?awEsc(MARKET_LABEL[r.market]||r.market):'',csm].filter(Boolean).join(' · ')}</div></div>
+          <div><div class="nm">${awEsc(awClient(r))}</div><div class="sm">${[r.returning?'Returning client':'',r.market?awEsc(MARKET_LABEL[r.market]||r.market):'',csm].filter(Boolean).join(' · ')}</div></div>
           <div><div>To <b>${awEsc(r.signerName||'')}</b>${r.relationship?' ('+awEsc(r.relationship)+')':''}</div><div class="sm">${awEsc(r.signerEmail||'')}</div>
             ${r.bounced?'<div class="sm" style="color:var(--danger);font-weight:600">⚠ Email bounced: check the address and resend from DocuSign</div>':''}</div>
           <div><div>${st}</div><div class="sm">Sent by ${awEsc(r.sentBy||'?')} · ${awDate(r.sentAt)}${r.remindedAt?' · reminded '+awDate(r.remindedAt)+(r.remindedBy?' by '+awEsc(r.remindedBy):''):''}</div></div>
@@ -2782,7 +2831,7 @@
     }
     async function loadAwaitCount(){ try{ const r=await _authFetch(HS_BASE+'/csaawaiting'); if(!r.ok) return; const j=await r.json(); AW=j.items||[];
       const n=AW.filter(x=>x.status==='sent'||x.status==='opened').length; $('ldTabW').textContent='Waiting on signature'+(n?' ('+n+')':''); }catch(e){} }
-    return {init, tab, buildOnly, signedView, signedBack, signedPick, signedLink, signedDocs, signedPickDoc, signedFile, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho};
+    return {init, tab, buildOnly, signedView, signedBack, signedPick, signedLink, signedDocs, signedPickDoc, signedFile, remind, won, open, close, apply, grid:renderGrid, cell, rate, gen, refreshBody, estimateWeekly, mark, toggleRemoved, signWho, retToggle, retPick, retMarket};
   })();
 </script>
 </body>
